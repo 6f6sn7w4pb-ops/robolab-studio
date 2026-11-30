@@ -189,7 +189,7 @@
 - **WSL 与 USB 相机**：WSL 默认看不到 USB 设备，读内参在 Windows 上做（方法见 [D455_CAMERA_PARAMS.md](D455_CAMERA_PARAMS.md) 第 6 节）。
 - **控制真机的电脑**：Franka 一般接一台装了实时内核的 Ubuntu 电脑，很可能不是当前这台，需要确认。新电脑是 5.15 generic 内核，不是实时内核。
 - **现有代码写死了“两个部位”**：`p4_parts.PARTS`、`p4_dataset_export.PART_IDS`（2 表示两段都有）、`p5_eval.other_part()`、按部位的指令模板、界面里的 `PARTS`。新生成器要改成按“部位表”的通用格式。2026-11-30 起（A0-1）：判定、指标、规则教师、录制和两个查看界面已经按部位表工作（`robolab/parts.py`），两段式短棒的输出逐字节不变；导出的 `PART_IDS` 和按部位的指令模板留到 A0-4（新的数据格式）再改。
-- **`lab_xml_hook` 只把旧场景的物体抬到桌面高度**，水平位置仍是旧范围；新生成器要按物体桌（底座前 0.30–0.70 m、左右 ±0.40 m）重新采样。
+- **`lab_xml_hook` 只把旧场景的物体抬到桌面高度**，水平位置仍是旧范围；新生成器要按物体桌（底座前 0.30–0.70 m、左右 ±0.40 m）重新采样。2026-11-30 起（A0-2）：新场景用 `robolab/lab_scene.py` 的 `LabScene` 和 `robolab/lab_sampling.py`，按物体桌采样；物体桌按平面碰撞（长方体桌面会让圆柱滚动）；图像 16:10 渲染后补边成 224×224。`lab_xml_hook` 只留给相机研究的脚本。
 - **`HF_LEROBOT_HOME` 必须前后一致**：设成 `~/projects/robolab-studio/outputs/lerobot`。转换脚本、openpi 的 `compute_norm_stats.py` 和 `train.py` 都通过 `$HF_LEROBOT_HOME/<repo_id>` 找数据；同时设 `HF_HUB_OFFLINE=1`，数据缺文件时报错而不是去下载。
 - **openpi 配置写在我们的仓库里**：`scripts/openpi_robolab.py` 在运行时把配置注册进 openpi 的 `_CONFIGS_DICT`，**不改 openpi 的 `src/openpi/training/config.py`**。桥接服务的 `load_openpi_policy` 也用 `get_config`，以后加载我们训练出的模型前也要先注册。
 - **显存上限**：只设 `XLA_PYTHON_CLIENT_PREALLOCATE=false` 时，JAX 的分配上限仍是显卡的 75%（约 36 GiB）；要用到约 43 GiB，需同时设 `XLA_PYTHON_CLIENT_MEM_FRACTION=0.9`。
