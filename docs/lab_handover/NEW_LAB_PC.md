@@ -183,10 +183,11 @@ REGENERATE.md 第 2 节第 2 步要求：如果物理过程不一致，就停下
   - 细端：第 45 个 tick，夹爪输出 −1.0554。
 
   这是只训练了 300 步的模型，夹爪输出还不稳。零样本 `pi05_libero` 最大只超出 0.0244。
-- **待定（正式评估前要定）**：微调模型的夹爪超出范围怎么处理。有三种做法：
-  - 保持严格；
-  - 只对夹爪放宽；
-  - 夹爪只有开、合两种状态，所以总是裁剪到 ±1。
+- **用户 2026-11-30 决定**：夹爪一维总是裁剪到 ±1，机械臂 6 维保持 0.05（`robolab-action-bounds-v2`）。
+  - robosuite 1.4.1 的 `PandaGripper.format_action` 只用 `np.sign(action)`：−1.0945 和 −1.0 在仿真里效果完全相同（已实测，也加了单元测试）。
+  - openpi 官方 LIBERO 客户端把动作直接交给 robosuite，不检查范围，效果和这条规则一样。
+  - 细端那次报错出在动作块第 7 步，而评估每块只执行前 5 步，所以那个动作根本不会被执行。
+  - 规则写在 [VLA_INTEGRATION.md](../VLA_INTEGRATION.md)，评估结果里记在 `adapter_status.service_action_bounds`。
 
 ## 9. GitHub 推送
 

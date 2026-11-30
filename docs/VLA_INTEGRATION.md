@@ -104,7 +104,7 @@ PYTHONPATH="$PWD:/home/openvla/projects/openvla-oft:/home/openvla/projects/LIBER
 | --- | --- |
 | 图像 | 解码 PNG 或 JPEG，再水平翻转 `image[:, ::-1]`，即 openpi LIBERO 示例的“原始帧旋转 180°” |
 | 状态和指令 | 8 维状态原样传入；`pi05_libero` 的配置（`discrete_state_input=False`）实际不读它 |
-| 输出 | 夹爪等维度超出 [−1, 1] 不到 0.05 的裁剪到 ±1 并报告次数；超出更多的返回错误、不裁剪 |
+| 输出 | 按 `robolab-action-bounds-v2`（2026-11-30 起）把动作限制在 [−1, 1]：**机械臂 6 维**超出不到 0.05 的裁剪并报告，超出更多的返回错误、不裁剪；**夹爪一维**总是裁剪到 ±1 并报告，因为 robosuite 的 Panda 夹爪只看指令的正负号（`PandaGripper.format_action` 用 `np.sign`），裁剪不改变仿真里的动作，和 openpi 官方 LIBERO 客户端直接交给 robosuite 的效果一样。响应和 `/stats` 分开报告夹爪与机械臂的裁剪次数、最大超出量；夹爪超出 0.5 以上的响应另外计数。`/health` 的 `action_bounds` 写明规则，评估结果里记在 `adapter_status.service_action_bounds`。此前（v1）夹爪也按 0.05 报错；零样本 M0 最大只超出 0.0244，两种规则下结果相同 |
 | 并发 | 推理加锁串行 |
 | 只用本地权重 | `--checkpoint` 必须是本地目录，服务从不下载 |
 | 我们训练的模型 | `--config pi05_robolab_lora`，`--checkpoint` 指向训练输出的步数目录，例如 `outputs/openpi_checkpoints/pi05_robolab_lora/<实验名>/<步数>`。这个配置不在 openpi 里，服务会先从 `scripts/openpi_robolab.py` 把它注册进 openpi 的配置表，和训练时的做法一样。检查点里自带归一化统计 |

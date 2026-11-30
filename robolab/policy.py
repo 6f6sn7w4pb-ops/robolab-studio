@@ -147,7 +147,9 @@ class OpenpiAdapter(VlaAdapter):
         self.transport=HttpPolicy(endpoint,timeout) if endpoint else None
         self.service_config=None
         self.service_noise=None
-    def status(self): return dict(self.model_status.as_dict(),service_config=self.service_config,service_noise=self.service_noise)
+        self.service_action_bounds=None
+    def status(self): return dict(self.model_status.as_dict(),service_config=self.service_config,service_noise=self.service_noise,
+                                  service_action_bounds=self.service_action_bounds)
     def load(self):
         if not self.transport: raise ValueError('请设置 openpi 推理服务地址（scripts/serve_openpi_bridge.py）；本操作不会下载权重或占用本机 GPU')
         health=self.transport.connect()
@@ -158,6 +160,9 @@ class OpenpiAdapter(VlaAdapter):
         # How the service draws flow-matching noise (seeded per observation, or the policy's own sequence);
         # recorded with every evaluated episode through AdapterPolicy.describe().
         self.service_noise=health.get('noise')
+        # How the service bounds actions to [-1, 1] (robolab-action-bounds-v2: arm tolerance 0.05, gripper clipped);
+        # services from before 2026-11-30 do not report it.
+        self.service_action_bounds=health.get('action_bounds')
         if health.get('checkpoint'): self.model_status.checkpoint=str(health['checkpoint'])
         self.model_status.stage='model_loaded'; self.model_status.model_loaded=True
         self.model_status.detail='服务报告模型已加载；等待一次真实推理验证'

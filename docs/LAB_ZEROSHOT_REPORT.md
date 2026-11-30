@@ -26,7 +26,7 @@
 | 状态 | 8 维 proprio 原样传入 `observation/state` | 与 openpi LIBERO 示例定义相同。**`pi05_libero` 实际不读状态**：π₀.₅ 不加状态 token，且配置为 `discrete_state_input=False` |
 | 指令 | `prompt` = 观测里的英文指令 | |
 | 输出 | `policy.infer(...)["actions"]`，(10, 7) | `pi05_libero` 一次输出 10 步，评估每次执行前 5 步（`--execute-steps 5`），与官方 `replan_steps=5` 一致 |
-| 裁剪 | 超出 [−1, 1] **不到 0.05** 的裁剪到 ±1，并在响应里返回 `clipped_values`、`max_excess`；**超出 0.05 及以上**返回错误、不裁剪 | 评估框架对 >1.0 的动作严格判为策略错误，而模型夹爪一维常有 1.00x |
+| 裁剪 | 超出 [−1, 1] **不到 0.05** 的裁剪到 ±1，并在响应里返回 `clipped_values`、`max_excess`；**超出 0.05 及以上**返回错误、不裁剪 | 评估框架对 >1.0 的动作严格判为策略错误，而模型夹爪一维常有 1.00x。**2026-11-30 起**夹爪一维改为总是裁剪（`robolab-action-bounds-v2`，见 [VLA_INTEGRATION.md](VLA_INTEGRATION.md)）；本报告的运行最大只超出 0.0244，两种规则下结果相同 |
 | 并发 | 推理加锁串行 | 4 个评估进程共用显卡上的一个模型 |
 | 安全 | 只接受本地检查点目录，从不下载；设 `HF_HUB_OFFLINE=1` | |
 

@@ -13,9 +13,10 @@ registered from scripts/openpi_robolab.py, as training does. The checkpoint carr
 
 Protocol (the client is robolab.policy.HttpPolicy, used by the 'pi05' VlaAdapter):
   GET  /health   service, protocol=1, action_space=libero_osc_7d, family=openpi, model_loaded, config, checkpoint,
-                 noise (mode, scheme, seed, shape)
+                 noise (mode, scheme, seed, shape), action_bounds (scheme, arm_tolerance, gripper)
   GET  /stats    counters since start: requests, errors, clipping, inference and queue latency
-  POST /predict  robolab.observation.v1 -> actions (N x 7), action_space, real_inference, is_mock, clipping report,
+  POST /predict  robolab.observation.v1 -> actions (N x 7), action_space, real_inference, is_mock, clipping report
+                 (clipped_values, gripper_clipped_values, max_excess, arm_max_excess, gripper_max_excess),
                  noise_key (seeded mode: first 16 hex digits of the request's noise key)
 
 Input conversion follows openpi's examples/libero/main.py, the client pi05_libero was trained with:
@@ -28,10 +29,15 @@ Input conversion follows openpi's examples/libero/main.py, the client pi05_liber
     the config sets discrete_state_input=False.
   - prompt is the observation's instruction.
 
-Output: openpi's unnormalized LIBERO actions. Values less than CLIP_TOLERANCE outside [-1, 1] are clipped
-and reported in the response; anything further out is returned as an error and nothing is clipped. Errors
-the evaluation should record verbatim come back as a JSON 'error' field with HTTP 200, because that is what
-HttpPolicy reads; malformed HTTP requests get 400/404.
+Output: openpi's unnormalized LIBERO actions, bounded to [-1, 1] by ACTION_BOUNDS_SCHEME (see bound_actions):
+  - arm (dims 0-5): values less than CLIP_TOLERANCE outside [-1, 1] are clipped and reported; anything further
+    out is returned as an error and nothing is clipped;
+  - gripper (dim 6): always clipped to [-1, 1] and reported, because robosuite's Panda gripper only uses the
+    sign of its command, so clipping never changes what the simulation does.
+Until 2026-11-30 (robolab-action-bounds-v1, the zero-shot M0 runs) the arm rule applied to the gripper too; M0
+never came within 0.05 of it, so its results are the same under either scheme. Errors the evaluation should
+record verbatim come back as a JSON 'error' field with HTTP 200, because that is what HttpPolicy reads;
+malformed HTTP requests get 400/404.
 
 One model on one GPU: inference is serialized with a lock, and concurrent requests wait their turn.
 
@@ -76,8 +82,11 @@ ACTION_SPACE = 'libero_osc_7d'
 FAMILY = 'openpi'
 IMAGE_SIZE = 224
 ACTION_DIM = 7
+GRIPPER_DIM = 6                  # robosuite OSC_POSE: 6 arm dimensions, then the gripper
 MAX_CHUNK = 32
-CLIP_TOLERANCE = 0.05
+CLIP_TOLERANCE = 0.05            # arm dimensions only; the gripper is always clipped (bound_actions)
+ACTION_BOUNDS_SCHEME = 'robolab-action-bounds-v2'
+GRIPPER_WARN_EXCESS = 0.5        # gripper values this far outside [-1, 1] are still clipped but counted apart
 MAX_REQUEST_BYTES = 5_000_000
 CAMERA_KEYS = (('agentview', 'observation/image'), ('robot0_eye_in_hand', 'observation/wrist_image'))
 IMAGE_CONVENTION = 'openpi_libero_rotated_180 = canonical[:, ::-1]'
@@ -88,9 +97,10 @@ NOISE_INPUTS = ('observation/state', 'observation/image', 'observation/wrist_ima
 
 
 class ActionRangeError(ValueError):
-    def __init__(self, message, max_excess):
+    def __init__(self, message, max_excess, gripper_max_excess=0.):
         super().__init__(message)
-        self.max_excess = max_excess
+        self.max_excess = max_excess                  # the arm's, which is what raised
+        self.gripper_max_excess = gripper_max_excess
 
 
 def canonical_to_openpi_libero(rgb):
@@ -145,9 +155,16 @@ def seeded_noise(key, shape):
 
 
 def bound_actions(actions, tolerance=CLIP_TOLERANCE):
-    """(N, 7) chunk -> (list clipped to [-1, 1], clipped value count, max excess beyond 1).
+    """(N, 7) chunk -> (list clipped to [-1, 1], report) under ACTION_BOUNDS_SCHEME.
 
-    Raises ActionRangeError, without clipping anything, when a value is tolerance or more outside [-1, 1].
+    Arm (dims 0-5): an arm value tolerance or more outside [-1, 1] raises ActionRangeError and nothing is
+    clipped; the magnitude of an arm action sets how far the controller moves, so a large excess means the
+    model asked for something the action space cannot express (or the pipeline is broken).
+    Gripper (dim 6): any finite value is clipped. robosuite 1.4.1's PandaGripper.format_action only uses
+    np.sign(action), so -1.09 and -1.0 drive the fingers identically and clipping (which keeps the sign) never
+    changes the simulation; openpi's LIBERO client passes the raw value to robosuite in the same way.
+    report: clipped_values (all dimensions) and gripper_clipped_values; max_excess (all dimensions),
+    arm_max_excess and gripper_max_excess, each the largest distance beyond 1 (0 when inside).
     """
     array = np.asarray(actions, dtype=np.float64)
     if array.ndim != 2 or array.shape[1] != ACTION_DIM or not 1 <= array.shape[0] <= MAX_CHUNK:
@@ -156,12 +173,16 @@ def bound_actions(actions, tolerance=CLIP_TOLERANCE):
     if not np.isfinite(array).all():
         raise ValueError('the model returned non-finite action values')
     excess = np.abs(array)-1.
-    max_excess = max(float(excess.max()), 0.)
-    if max_excess >= tolerance:
-        step, dim = (int(i) for i in np.unravel_index(int(np.argmax(excess)), excess.shape))
-        raise ActionRangeError(f'action outside [-1, 1] by {max_excess:.4f} at step {step}, dim {dim} '
-                               f'(value {array[step, dim]:.4f}); clipping tolerance is {tolerance}', max_excess)
-    return np.clip(array, -1., 1.).tolist(), int((excess > 0).sum()), max_excess
+    arm, gripper = excess[:, :GRIPPER_DIM], excess[:, GRIPPER_DIM]
+    arm_max, gripper_max = max(float(arm.max()), 0.), max(float(gripper.max()), 0.)
+    if arm_max >= tolerance:
+        step, dim = (int(i) for i in np.unravel_index(int(np.argmax(arm)), arm.shape))
+        raise ActionRangeError(f'arm action outside [-1, 1] by {arm_max:.4f} at step {step}, dim {dim} '
+                               f'(value {array[step, dim]:.4f}); the arm clipping tolerance is {tolerance} '
+                               f'(the gripper, dim {GRIPPER_DIM}, is always clipped)', arm_max, gripper_max)
+    report = dict(clipped_values=int((excess > 0).sum()), gripper_clipped_values=int((gripper > 0).sum()),
+                  max_excess=max(arm_max, gripper_max), arm_max_excess=arm_max, gripper_max_excess=gripper_max)
+    return np.clip(array, -1., 1.).tolist(), report
 
 
 class OpenpiBridge:
@@ -191,8 +212,13 @@ class OpenpiBridge:
         self.stats_lock = threading.Lock()
         self.started = time.time()
         self.counters = dict(requests=0, predictions=0, errors=0, error_kinds={}, clipped_values=0,
-                             clipped_responses=0, max_excess=0., inference_ms_total=0., inference_ms_max=0.,
-                             wait_ms_total=0., wait_ms_max=0.)
+                             clipped_responses=0, max_excess=0., gripper_clipped_values=0, arm_max_excess=0.,
+                             gripper_max_excess=0., gripper_large_excess_responses=0, inference_ms_total=0.,
+                             inference_ms_max=0., wait_ms_total=0., wait_ms_max=0.)
+
+    def action_bounds(self):
+        return dict(scheme=ACTION_BOUNDS_SCHEME, arm_tolerance=self.tolerance, gripper='clip',
+                    gripper_warn_excess=GRIPPER_WARN_EXCESS)
 
     def noise_description(self):
         if self.noise == 'policy':
@@ -202,8 +228,8 @@ class OpenpiBridge:
     def health(self):
         return dict(service=SERVICE, protocol=PROTOCOL, action_space=ACTION_SPACE, family=FAMILY,
                     model_loaded=True, test_backend=self.test_backend, config=self.config_name,
-                    checkpoint=self.checkpoint, clip_tolerance=self.tolerance, image_convention=IMAGE_CONVENTION,
-                    noise=self.noise_description())
+                    checkpoint=self.checkpoint, clip_tolerance=self.tolerance, action_bounds=self.action_bounds(),
+                    image_convention=IMAGE_CONVENTION, noise=self.noise_description())
 
     def stats(self):
         with self.stats_lock:
@@ -214,11 +240,17 @@ class OpenpiBridge:
                         mean_wait_ms=round(counters['wait_ms_total']/done, 3) if done else None)
         return counters
 
-    def _record(self, entry, *, error_kind=None, clipped=0, max_excess=0., inference_ms=None, wait_ms=None):
+    def _record(self, entry, *, error_kind=None, bounds=None, inference_ms=None, wait_ms=None):
+        """bounds: bound_actions' report, or for an out-of-range error the arm and gripper excess."""
+        bounds = dict(dict(clipped_values=0, gripper_clipped_values=0, max_excess=0., arm_max_excess=0.,
+                           gripper_max_excess=0.), **(bounds or {}))
+        clipped = bounds['clipped_values']
         with self.stats_lock:
             counters = self.counters
             counters['requests'] += 1
-            counters['max_excess'] = max(counters['max_excess'], max_excess)
+            for key in ('max_excess', 'arm_max_excess', 'gripper_max_excess'):
+                counters[key] = max(counters[key], bounds[key])
+            counters['gripper_large_excess_responses'] += bounds['gripper_max_excess'] >= GRIPPER_WARN_EXCESS
             if inference_ms is not None:
                 counters['inference_ms_total'] += inference_ms
                 counters['inference_ms_max'] = max(counters['inference_ms_max'], inference_ms)
@@ -228,13 +260,13 @@ class OpenpiBridge:
                 counters['predictions'] += 1
                 counters['clipped_values'] += clipped
                 counters['clipped_responses'] += bool(clipped)
+                counters['gripper_clipped_values'] += bounds['gripper_clipped_values']
             else:
                 counters['errors'] += 1
                 counters['error_kinds'][error_kind] = counters['error_kinds'].get(error_kind, 0)+1
             if self.request_log is not None:
                 self.request_log.write(json.dumps(dict(entry, t=round(time.time(), 3), error_kind=error_kind,
-                                                       clipped_values=clipped, max_excess=max_excess,
-                                                       inference_ms=inference_ms, wait_ms=wait_ms)) + '\n')
+                                                       **bounds, inference_ms=inference_ms, wait_ms=wait_ms)) + '\n')
                 self.request_log.flush()
 
     def predict(self, observation):
@@ -262,19 +294,20 @@ class OpenpiBridge:
                         error_kind='inference_error')
         inference_ms, wait_ms = (ended-began)*1000, (began-queued)*1000
         try:
-            actions, clipped, max_excess = bound_actions(output['actions'], self.tolerance)
+            actions, bounds = bound_actions(output['actions'], self.tolerance)
         except ActionRangeError as error:
-            self._record(identity, error_kind='action_out_of_range', max_excess=error.max_excess,
+            excess = dict(max_excess=max(error.max_excess, error.gripper_max_excess), arm_max_excess=error.max_excess,
+                          gripper_max_excess=error.gripper_max_excess)
+            self._record(identity, error_kind='action_out_of_range', bounds=excess,
                          inference_ms=inference_ms, wait_ms=wait_ms)
-            return dict(identity, error=str(error), error_kind='action_out_of_range', max_excess=error.max_excess)
+            return dict(identity, error=str(error), error_kind='action_out_of_range', **excess)
         except Exception as error:
             self._record(identity, error_kind='invalid_model_output', inference_ms=inference_ms, wait_ms=wait_ms)
             return dict(identity, error=f'invalid model output: {error}', error_kind='invalid_model_output')
-        self._record(identity, clipped=clipped, max_excess=max_excess, inference_ms=inference_ms, wait_ms=wait_ms)
+        self._record(identity, bounds=bounds, inference_ms=inference_ms, wait_ms=wait_ms)
         return dict(identity, actions=actions, action_space=ACTION_SPACE, real_inference=not self.test_backend,
                     is_mock=self.test_backend, source=f'{FAMILY}:{self.config_name}', chunk_length=len(actions),
-                    clipped_values=clipped, max_excess=max_excess, inference_ms=round(inference_ms, 3),
-                    queue_wait_ms=round(wait_ms, 3))
+                    **bounds, inference_ms=round(inference_ms, 3), queue_wait_ms=round(wait_ms, 3))
 
 
 def make_server(bridge, host='127.0.0.1', port=8000):
@@ -414,7 +447,8 @@ def main(argv=None):
     server = make_server(bridge, args.host, args.port)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
     log(event='ready', host=args.host, port=server.server_port, load_s=load_s, warmup=warm,
-        clip_tolerance=CLIP_TOLERANCE, image_convention=IMAGE_CONVENTION, noise=bridge.noise_description())
+        clip_tolerance=CLIP_TOLERANCE, action_bounds=bridge.action_bounds(), image_convention=IMAGE_CONVENTION,
+        noise=bridge.noise_description())
     try:
         server.serve_forever()
     except KeyboardInterrupt:
