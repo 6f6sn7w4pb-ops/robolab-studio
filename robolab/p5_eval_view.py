@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton, QSlide
 
 from .i18n import language_manager, set_text, tr
 from .p1_panel import ImageView, open_directory
+from .parts import part_label_zh, valid_part_name
 
 
 SUMMARY_SCHEMA = 'robolab.p5_eval_summary.v1'
@@ -16,7 +17,6 @@ MAX_BYTES = 8_000_000
 MAX_RUNS = 1000
 SPLITS = {'train': '训练划分', 'validation': '验证划分', 'test_instance': '已见形状族新实例',
           'test_unseen': '未见形状族', 'control': '物理对照'}
-PARTS = {'thick': '粗端', 'thin': '细端'}
 PHRASING = {'seen': '已见说法', 'held_out': '未见说法'}
 STATE = {'finalized': '已结束', 'incomplete': '未完成', 'cancelled': '已取消'}
 RATES = (('success', '成功率'), ('part_hit', '部位命中率'), ('lifted', '抬起率'), ('collision', '碰撞率'))
@@ -38,7 +38,7 @@ def read_eval_summary(path):
         raise ValueError('Invalid P5 evaluation runs')
     root = Path(path).parent.resolve()
     for run in runs:
-        if (run['split'] not in SPLITS or run['part'] not in PARTS or run['phrasing'] not in PHRASING
+        if (run['split'] not in SPLITS or not valid_part_name(run['part']) or run['phrasing'] not in PHRASING
                 or type(run['metrics'].get('success')) is not bool or Path(run['path']).is_absolute()
                 or not (root/run['path']).resolve().is_relative_to(root)):
             raise ValueError('Invalid P5 evaluation row')
@@ -163,7 +163,7 @@ class EvalSummary(QDialog):
         self.table.clear()
         for run in data['runs']:
             metrics = run['metrics']
-            item = QTreeWidgetItem([run['scene_id'], tr(SPLITS[run['split']]), tr(PARTS[run['part']]),
+            item = QTreeWidgetItem([run['scene_id'], tr(SPLITS[run['split']]), tr(part_label_zh(run['part'])),
                                     tr(PHRASING[run['phrasing']]), tr('成功' if metrics['success'] else '失败'),
                                     tr('是' if metrics['part_hit'] else '否'), tr('是' if metrics['collision'] else '否')])
             item.setData(0, Qt.ItemDataRole.UserRole, run)
@@ -187,7 +187,7 @@ class EvalSummary(QDialog):
         text = run['instruction'].get(language_manager().language, '')+'\n'+run['path']
         if metrics['failure_reasons']:
             text += '\n'+tr('未通过原因：{reasons}', reasons=', '.join(metrics['failure_reasons']))
-        held = ', '.join(tr(PARTS[part]) for part in run['outcome']['held_parts']) or '—'
+        held = ', '.join(tr(part_label_zh(part)) for part in run['outcome']['held_parts']) or '—'
         text += '\n'+tr('实际夹持 {held} · 最大抬升 {lift:.3f} m · 障碍物最大位移 {moved:.4f} m',
                         held=held, lift=run['outcome']['max_lift_m'], moved=metrics['obstacle_max_displacement_m'])
         if run.get('reference_identical') is not None:
@@ -213,7 +213,7 @@ class EvalSummary(QDialog):
         frame = frames[self.slider.value()]
         for camera, view in self.views.items():
             view.set_pixmap(QPixmap(str(self.root/run['path']/frame['files'][camera])))
-        part = tr(PARTS[frame['actual_part']]) if frame.get('actual_part') else '—'
+        part = tr(part_label_zh(frame['actual_part'])) if frame.get('actual_part') else '—'
         self.frame_label.setText(tr('第 {tick} 步（{seconds:.2f} s）· 当前双指部位 {part} · 抬升 {lift:.3f} m',
                                     tick=frame['tick'], seconds=frame['tick']*.05, part=part, lift=frame['lift_m']))
 

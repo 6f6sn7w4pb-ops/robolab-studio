@@ -414,14 +414,20 @@ LeRobot 和 openpi 都支持不同长度的条目。
 ## 附录：代码改动清单（给实现的人看）
 
 **要从“两个部位”改成“任意个部位”的地方**（LAB_MASTER_PLAN 13.3 节）：
-- `robolab/p4_parts.py` 的 `PARTS`，以及 `PartEvidence` 里按粗端、细端判断的逻辑；
-- `robolab/p4_dataset_export.py` 的 `PART_IDS = {'thick': 0, 'thin': 1}`，接触标签里用 2 表示“两段都有”；
-- `robolab/p5_eval.py` 的 `other_part()`；
-- `robolab/p4_dataset.py` 按部位写死的指令模板；
-- 界面里的 `PARTS` 字典。
+- `robolab/p4_parts.py` 的 `PARTS`，以及 `PartEvidence` 里按粗端、细端判断的逻辑；**A0-1 已改**
+- `robolab/p4_dataset_export.py` 的 `PART_IDS = {'thick': 0, 'thin': 1}`，接触标签里用 2 表示“两段都有”；留到 A0-4（新的数据格式）
+- `robolab/p5_eval.py` 的 `other_part()`；**A0-1 已改**
+- `robolab/p4_dataset.py` 按部位写死的指令模板；留到 A0-4（新的数据计划）
+- 界面里的 `PARTS` 字典。**A0-1 已改**
+
+A0 分四个 PR 做：
+- **A0-1（2026-11-30）**：部位表（`robolab/parts.py`）；部位判定、评估指标、规则教师、录制和两个查看界面改成按部位表工作。两段式短棒的部位名和类型都是 `thick`、`thin`，所有输出和改之前逐字节相同。
+- A0-2：实验室布局下的摆放采样、起始扰动、障碍物，16:10 渲染后补边成 224×224。
+- A0-3：通用规则教师（第 4 节）。
+- A0-4：数据计划 v2、原始记录和训练文件 v2（部位位掩码、预期接触点、部位中心）、泄漏审计。
 
 **新模块（暂定）**：
-- `robolab/parts.py`：部位表和部位类型词表；
+- `robolab/parts.py`：部位表和部位类型词表（A0-1 已加）；
 - `robolab/objects/`：每个类别一个生成程序（参数采样、拼几何体、部位表、静止检查）；
 - `robolab/grasp_teacher.py`：抓取采样、碰撞和可达检查、路线、纠错段；
 - `robolab/lab_dataset.py`：新的数据计划（v2），包括划分、留出、成对指令、审计。

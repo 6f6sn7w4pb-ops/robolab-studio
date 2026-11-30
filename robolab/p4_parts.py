@@ -5,15 +5,19 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
+from .parts import single_geom_parts
+
 
 TARGET = 'p4_stepped_bar'
 DISTRACTOR = 'milk_1_main'
-PARTS = ('thick', 'thin')
+# The stepped bar's part table: part names equal their types, so recorded files read unchanged.
+PART_TABLE = single_geom_parts(TARGET, (('thick', 'thick'), ('thin', 'thin')))
+PARTS = PART_TABLE.names
 INSTRUCTIONS = {
     'thick': ('Pick up the object by the thick end.', '抓住物体的粗端并抬起。'),
     'thin': ('Pick up the object by the thin end.', '抓住物体的细端并抬起。'),
 }
-GEOM_PART = {f'{TARGET}_{part}': part for part in PARTS}
+GEOM_PART = PART_TABLE.part_by_geom
 MIN_FORCE_N = .2
 REQUIRED_CONTACT_S = .20
 REQUIRED_LIFT_M = .10
@@ -65,15 +69,20 @@ class SteppedBar:
 
 
 class PartEvidence:
-    """Separate pad identity, physical lift and the combined success criterion."""
-    def __init__(self, requested, baseline_z, *, sample_period_s=CONTROL_PERIOD_S):
-        self.requested = requested
+    """Separate pad identity, physical lift and the combined success criterion.
+
+    `requested` is a part type of `parts`. Both pads must rest on one and the same part; it answers
+    the request when that part has the requested type. Verdict lists hold part names.
+    """
+    def __init__(self, requested, baseline_z, *, sample_period_s=CONTROL_PERIOD_S, parts=PART_TABLE):
+        self.parts = parts
+        self.requested = parts.check_requested(requested)
         self.baseline_z = baseline_z
         self.sample_period_s = sample_period_s
         self.max_lift = 0.
         self.max_lift_hold = 0.
-        self.max_part_lift_hold = {part: 0. for part in PARTS}
-        self.max_part_contact = {part: 0. for part in PARTS}
+        self.max_part_lift_hold = {part: 0. for part in parts.names}
+        self.max_part_contact = {part: 0. for part in parts.names}
         self.last_time = self.lift_start = self.part_start = self.contact_start = None
         self.first_match_index = None
         self.observed = None
@@ -88,7 +97,7 @@ class PartEvidence:
             if contact['pair_role'] in ('finger_environment', 'finger_distractor'):
                 obstacles.add(contact['pair_role'])
             if contact['pair_role'] == 'finger_target' and contact['surface_region'] == 'pad':
-                per_finger[contact['finger']].add(GEOM_PART[contact['other_geom_name']])
+                per_finger[contact['finger']].add(self.parts.part_of_geom(contact['other_geom_name']))
         self.obstacle_frames += bool(obstacles)
         left, right = per_finger.values()
         part = next(iter(left)) if len(left) == 1 and left == right else None
@@ -114,7 +123,8 @@ class PartEvidence:
             if self.part_start is None or part != self.observed:
                 self.part_start = now
             self.max_part_lift_hold[part] = max(self.max_part_lift_hold[part], now-self.part_start)
-            if part == self.requested and self.first_match_index is None and now-self.part_start+1e-8 >= REQUIRED_HOLD_S:
+            if (self.parts.answers(part, self.requested) and self.first_match_index is None
+                    and now-self.part_start+1e-8 >= REQUIRED_HOLD_S):
                 self.first_match_index = sample['sample_index']
         else:
             self.part_start = None
@@ -126,33 +136,35 @@ class PartEvidence:
         lifted = self.max_lift_hold+1e-8 >= REQUIRED_HOLD_S
         held = [part for part, seconds in self.max_part_lift_hold.items() if seconds+1e-8 >= REQUIRED_HOLD_S]
         contacted = [part for part, seconds in self.max_part_contact.items() if seconds+1e-8 >= REQUIRED_CONTACT_S]
-        matched = self.requested in contacted
+        matched = any(self.parts.answers(part, self.requested) for part in contacted)
+        held_requested = any(self.parts.answers(part, self.requested) for part in held)
         return dict(requested_part=self.requested, held_parts=held, lifted=lifted, part_matched=matched,
                     contacted_parts=contacted, part_contact_hold_s=self.max_part_contact,
                     max_lift_m=self.max_lift, max_lift_hold_s=self.max_lift_hold,
                     part_lift_hold_s=self.max_part_lift_hold, finger_obstacle_frames=self.obstacle_frames,
-                    passed=self.requested in held and self.obstacle_frames == 0,
+                    passed=held_requested and self.obstacle_frames == 0,
                     first_match_sample_index=self.first_match_index)
 
 
 class PartWaypoints:
-    """Task-space path using known simulated part centers."""
+    """Task-space path using known simulated part centers. `aimed_part` is a part name of `parts`."""
     phases = (('settle', .60), ('approach', 3.), ('descend', 2.5),
               ('close', 1.), ('lift', 2.5), ('hold', 1.5))
     rotation = np.array([[0., 1, 0], [1, 0, 0], [0, 0, -1]])
 
-    def __init__(self, engine, aimed_part, *, align_yaw=False):
+    def __init__(self, engine, aimed_part, *, align_yaw=False, parts=PART_TABLE):
         self.engine = engine
-        self.aimed_geom = engine.model.geom(f'{TARGET}_{aimed_part}').id
+        self.parts = parts
+        self.aimed_part = parts.part(aimed_part).name
         self.align_yaw = align_yaw
-        self.target_body = engine.model.body(TARGET).id
+        self.target_body = engine.model.body(parts.body).id
         self.goals = None
         self.segment_from = None
 
     def commands(self, period):
         for index, (phase, duration) in enumerate(self.phases):
             if phase == 'approach':
-                center = self.engine.data.geom_xpos[self.aimed_geom].copy()
+                center = self.parts.center_world(self.engine.model, self.engine.data, self.aimed_part)
                 if self.align_yaw:
                     longitudinal = self.engine.data.xmat[self.target_body].reshape(3, 3)[:2, 0]
                     x, y = longitudinal/np.linalg.norm(longitudinal)
@@ -175,10 +187,10 @@ class PartWaypoints:
 
 class PartTeacher:
     """Execute the shared task-space path using the original Panda PD controller."""
-    def __init__(self, engine, aimed_part, *, align_yaw=False):
+    def __init__(self, engine, aimed_part, *, align_yaw=False, parts=PART_TABLE):
         from .adapters import PandaPoseIK
         self.engine = engine
-        self.path = PartWaypoints(engine, aimed_part, align_yaw=align_yaw)
+        self.path = PartWaypoints(engine, aimed_part, align_yaw=align_yaw, parts=parts)
         self.ik = PandaPoseIK(engine.robot)
 
     def segments(self):

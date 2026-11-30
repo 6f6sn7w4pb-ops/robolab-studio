@@ -15,6 +15,7 @@ import traceback
 
 from .contact_store import canonical_json
 from .p4_dataset import DEV_SPLITS, SPLITS, audit_plan, plan_document
+from .p4_parts import PART_TABLE
 
 INDEX_SCHEMA = 'robolab.p4_dataset_index.v1'
 CHECK_SCHEMA = 'robolab.p4_dataset_episode_check.v1'
@@ -114,13 +115,13 @@ def episode_metrics(model, manifest, trace, frames):
                 finger_target_contact_ticks=int(target_contact))
 
 
-def failure_reasons(case, outcome, metrics):
+def failure_reasons(case, outcome, metrics, parts=PART_TABLE):
     reasons = []
     if not outcome['lifted']:
         reasons.append('not_lifted')
-    if case.part not in outcome['held_parts']:
+    if not any(parts.answers(name, case.part) for name in outcome['held_parts']):
         reasons.append('requested_part_not_held')
-    if set(outcome['held_parts'])-{case.part}:
+    if any(not parts.answers(name, case.part) for name in outcome['held_parts']):
         reasons.append('other_part_held')
     if outcome['finger_obstacle_frames']:
         reasons.append('finger_obstacle_contact')
