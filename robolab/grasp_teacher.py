@@ -5,9 +5,8 @@ Privileged: it reads the simulator's geometry. After the settle phase it
    part's geoms (a box's side faces, a lying cylinder's diameter, an ellipsoid's width), at a few positions
    along the part and with both equivalent turns of the gripper;
 2. checks each on a private copy of the model, with the arm placed by inverse kinematics along the approach
-   and the gripper open: robot geoms keep clear of the table, obstacles and the target, the open fingers do
-   not touch the part, and the wrist D455 body (which does not collide in the simulation) keeps 10 mm from
-   everything;
+   and the gripper open: every robot part keeps its clearance (CLEARANCE_M) from the target, the tables and
+   the obstacles; the wrist D455 body (which does not collide in the simulation) is checked too;
 3. scores the feasible ones (near the part's centre, little turning, joints away from their limits) and
    builds timed moves: up to a safe height, above the grasp, down, close, lift, hold. Move times follow the
    distance; a whole episode fits MAX_TICKS (design decision 3);
@@ -31,13 +30,21 @@ POSITIONS = (-.5, 0., .5)               # along the part, fractions of the usabl
 PRE_GRASP_M = .15                       # above the grasp, along the approach
 LIFT_M = .15
 SAFE_ABOVE_TALLEST_M = .12              # moves above the scene stay this high over its tallest object
-FINGER_CLEARANCE_M = .002               # checked with the gripper open, along the approach
-ROBOT_CLEARANCE_M = .005
-CAMERA_CLEARANCE_M = .010               # wrist D455 body (the mount study's table and target limits)
+# Clearances checked with the arm placed along the approach and the gripper open, by (robot part, what).
+# The arm, hand and camera follow the end effector, and near the robot table the controller lets it drift up
+# to about 2 cm towards the base (A0-4b collection: a hand scraped the table's edge with 11 mm planned
+# clearance, link 7 with 15 mm), so they keep 25 mm from tables and obstacles. Fingers must reach low
+# parts, so they keep 2 mm from the table. An episode that still touches the environment is dropped.
+CLEARANCE_M = {
+    ('finger', 'target'): .002, ('finger', 'table'): .002, ('finger', 'obstacle'): .010,
+    ('arm', 'target'): .005, ('arm', 'table'): .025, ('arm', 'obstacle'): .025,
+    ('camera', 'target'): .010, ('camera', 'table'): .025, ('camera', 'obstacle'): .025,
+}
 MIN_JOINT_MARGIN_RAD = .02
 PATH_SAMPLES = 5
-RAISE_STEP_M = .003                     # grasp height steps when the open fingers come too near the table
-MAX_RAISE_M = .009
+RAISE_STEP_M = .003                     # the grasp moves up in these steps while its only problems are the
+MAX_RAISE_M = .009                      # fingertips near the table or the hand near the part's top
+RAISABLE = frozenset({'finger_table', 'arm_target'})
 OBSTACLE_NEAR_M = .20                   # obstacles closer than this to the grasp lower its score
 WRIST_CAMERA_BODY = 'lab_wrist_d455_body'
 
@@ -244,7 +251,12 @@ def correction_settings(key, share=CORRECTION_SHARE, seed=TEACHER_SEED):
 # ------------------------------------------------------------------------------------------------- checks
 
 class Checker:
-    """A private model copy where the arm is placed by IK and robot clearances are read from contacts."""
+    """A private model copy where the arm is placed by IK and robot clearances are read from contacts.
+
+    MuJoCo reports a contact for a pair closer than the larger of the two geoms' margins. Every robot geom gets
+    the largest clearance as its margin and each reported distance is judged against its pair's clearance.
+    The copy disables the midphase: its bounding-volume tree is built at compile time with the original zero
+    margins, and with it a pair that is near but not touching is never reported (only penetration is)."""
     def __init__(self, model, data, robot, target_body):
         import mujoco
 
@@ -260,13 +272,13 @@ class Checker:
         for joint in range(model.njnt):
             if model.jnt_type[joint] == mujoco.mjtJoint.mjJNT_FREE:
                 self.dynamic_geoms |= geoms_below(model, int(model.jnt_bodyid[joint]))
-        for geom in self.robot_geoms:
-            self.model.geom_margin[geom] = FINGER_CLEARANCE_M if geom in self.finger_geoms else ROBOT_CLEARANCE_M
         self.camera = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, WRIST_CAMERA_BODY)
         if self.camera >= 0:
             self.robot_geoms.add(self.camera)
             self.model.geom_contype[self.camera] = self.model.geom_conaffinity[self.camera] = 1
-            self.model.geom_margin[self.camera] = CAMERA_CLEARANCE_M
+        for geom in self.robot_geoms:
+            self.model.geom_margin[geom] = max(CLEARANCE_M.values())
+        self.model.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_MIDPHASE)
         self.data = mujoco.MjData(self.model)
         self.data.qpos[:] = data.qpos
         opening = np.where(robot.gl[:, 1] > 0, robot.gl[:, 1], robot.gl[:, 0])
@@ -284,20 +296,25 @@ class Checker:
         self.mujoco.mj_forward(self.model, self.data)
         return joints
 
+    def classify(self, contact):
+        """(robot part, what) of a contact between the robot and anything else, or None."""
+        pair = (int(contact.geom1), int(contact.geom2))
+        robot = [g for g in pair if g in self.robot_geoms]
+        if len(robot) != 1:
+            return None
+        own, other = robot[0], pair[1] if robot[0] == pair[0] else pair[0]
+        what = 'target' if other in self.target_geoms else 'obstacle' if other in self.dynamic_geoms else 'table'
+        who = 'camera' if own == self.camera else 'finger' if own in self.finger_geoms else 'arm'
+        return who, what
+
     def problems(self):
-        """Robot geoms closer than their clearance to anything that is not the robot."""
+        """Robot parts closer than their clearance to anything that is not the robot."""
         found = set()
         for index in range(self.data.ncon):
             contact = self.data.contact[index]
-            pair = (int(contact.geom1), int(contact.geom2))
-            robot = [g for g in pair if g in self.robot_geoms]
-            if len(robot) != 1:
-                continue
-            own, other = robot[0], pair[1] if robot[0] == pair[0] else pair[0]
-            what = ('target' if other in self.target_geoms else 'obstacle' if other in self.dynamic_geoms
-                    else 'table')
-            who = 'camera' if own == self.camera else 'finger' if own in self.finger_geoms else 'arm'
-            found.add(f'{who}_{what}')
+            kind = self.classify(contact)
+            if kind is not None and contact.dist < CLEARANCE_M[kind]:
+                found.add(f'{kind[0]}_{kind[1]}')
         return found
 
     def joint_margin(self, joints):
@@ -374,7 +391,7 @@ def plan_grasp(engine, part_type, parts, *, key='', correction_share=CORRECTION_
             trial = Candidate(candidate.part, candidate.geom, lifted, candidate.closing, candidate.width_m,
                               candidate.offset, candidate.turn_rad)
             problems, margin = check_candidate(checker, trial, current_position, current_rotation, safe_z, seed_joints)
-            if problems != {'finger_table'}:
+            if not problems or not problems <= RAISABLE:
                 break
         if problems:
             for problem in sorted(problems):

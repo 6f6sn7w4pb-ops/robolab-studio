@@ -19,7 +19,9 @@ Files in an episode folder:
 - rgb/            PNG images
 
 The grasp-stable tick is the first tick from which both pads press only the same part of the requested
-type for 0.2 s (the part verdict's contact rule).
+type for 0.2 s (the part verdict's contact rule). An episode is usable for training when the teacher did not
+refuse, it succeeded, a grasp-stable tick exists, and the arm and hand never touched anything but the target
+(a scrape of a table or an obstacle drops it).
 """
 from dataclasses import asdict
 import hashlib
@@ -221,7 +223,8 @@ def run_lab_episode(engine, case, directory, *, policy=None, max_ticks=None, aim
     policy.reset(EpisodeContext(engine, osc, case, case.instruction_en, 'en', parts))
     shadow = mujoco.MjData(model)
     samples, frames, rows, pressed_by_tick = [], [], [], []
-    arm_ticks = 0
+    arm_ticks = environment_ticks = 0
+    target_names = {geom for part in parts.parts for geom in part.geoms}
     try:
         with (directory/TRACE_FILE).open('xb') as trace:
             for tick in range(max_ticks):
@@ -240,6 +243,7 @@ def run_lab_episode(engine, case, directory, *, policy=None, max_ticks=None, aim
                            qpos_after=qpos.tolist(), qvel_after=engine.data.qvel.tolist())
                 trace.write(canonical_json(row)+b'\n')
                 arm_ticks += bool(arm)
+                environment_ticks += any(other not in target_names for _, other in arm)
                 frames.append(_capture(engine, shadow, sample, scene, parts, directory, segment, correction,
                                        restore_solver_pose))
                 pressed, _ = finger_parts(sample['contacts'], parts)
@@ -268,10 +272,10 @@ def run_lab_episode(engine, case, directory, *, policy=None, max_ticks=None, aim
     refused = 'planning_failure' in teacher
     manifest.update(status='refused' if refused else 'finalized', ticks=len(rows), teacher=teacher,
                     aimed_part=aimed, outcome=outcome, metrics=metrics, stable_tick=stable,
-                    arm_contact_ticks=arm_ticks,
+                    arm_contact_ticks=arm_ticks, arm_environment_ticks=environment_ticks,
                     correction_ticks=sum(1 for _, flag in policy.log if flag),
                     trace_sha256=sha256_file(directory/TRACE_FILE), frames_sha256=sha256_file(directory/FRAMES_FILE),
-                    usable=bool(not refused and metrics['success'] and stable is not None))
+                    usable=bool(not refused and metrics['success'] and stable is not None and not environment_ticks))
     publish_json(directory/MANIFEST_FILE, manifest)
     return manifest
 

@@ -54,7 +54,7 @@ class LabRecordingSimTests(unittest.TestCase):
         manifest, frames, trace = self.record(case)
         self.assertEqual((manifest['status'], manifest['usable']), ('finalized', True))
         self.assertTrue(manifest['metrics']['success'])
-        self.assertEqual(manifest['arm_contact_ticks'], 0)
+        self.assertEqual((manifest['arm_contact_ticks'], manifest['arm_environment_ticks']), (0, 0))
         self.assertLessEqual(manifest['ticks'], 300)
         stable = manifest['stable_tick']
         aimed = manifest['aimed_part']
