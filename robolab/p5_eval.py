@@ -190,6 +190,9 @@ def make_policy(spec):
         return TeacherPolicy('requested')
     if kind == 'wrong_part_teacher':
         return TeacherPolicy('other')
+    if kind == 'grasp_teacher':
+        from .grasp_teacher import CORRECTION_SHARE, GraspTeacherPolicy
+        return GraspTeacherPolicy(correction_share=spec.get('correction_share', CORRECTION_SHARE))
     if kind == 'adapter':
         configuration = {}
         if spec.get('endpoint'):
@@ -199,14 +202,14 @@ def make_policy(spec):
 
 
 def policy_spec(text, endpoint='', timeout=10., image_encoding=DEFAULT_IMAGE_ENCODING):
-    if text in ('teacher', 'wrong_part_teacher'):
+    if text in ('teacher', 'wrong_part_teacher', 'grasp_teacher'):
         return dict(kind=text)
     if text.startswith('adapter:') and len(text) > 8:
         if image_encoding not in IMAGE_ENCODINGS:
             raise ValueError('image_encoding must be one of '+', '.join(IMAGE_ENCODINGS))
         return dict(kind='adapter', adapter=text[8:], endpoint=endpoint, timeout=timeout,
                     image_encoding=image_encoding)
-    raise ValueError('policy must be teacher, wrong_part_teacher or adapter:<name>')
+    raise ValueError('policy must be teacher, wrong_part_teacher, grasp_teacher or adapter:<name>')
 
 
 class Observer:

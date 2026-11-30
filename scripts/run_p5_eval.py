@@ -8,8 +8,10 @@
   run_p5_eval.py --output-dir DIR --resume | --resummarize
 
 Policies: teacher (privileged rule teacher, harness reference), wrong_part_teacher (aims at the
-other part; part-metric control), adapter:<name> (registered VlaAdapter via robolab.observation.v1;
-images are sent as lossless PNG unless --image-encoding jpeg).
+other part; part-metric control), grasp_teacher (the generic rule teacher of the new data generator:
+checked two-finger grasp, timed path, seeded corrections in 20% of episodes; use --horizon 300),
+adapter:<name> (registered VlaAdapter via robolab.observation.v1; images are sent as lossless PNG
+unless --image-encoding jpeg).
 Scene conditions (evaluation only, recorded in the config): --scene-set extended adds 176 audited
 extra test episodes; --anti-roll gives cylinder targets rolling friction against the floor;
 --appearance lighting,background,objects|all applies seeded per-scene rendering changes.
