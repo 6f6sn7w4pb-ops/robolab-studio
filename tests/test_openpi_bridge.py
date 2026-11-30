@@ -124,6 +124,8 @@ class BridgeProtocolTests(ServerCase):
                          dict(service='robolab-vla', protocol=1, action_space='libero_osc_7d', family='openpi',
                               model_loaded=True, config='pi05_libero', checkpoint='/fixture/pi05_libero'))
         self.assertTrue(health['test_backend'])
+        self.assertEqual(health['action_bounds'], dict(scheme='robolab-action-bounds-v2', arm_tolerance=.05,
+                                                       gripper='clip', gripper_warn_excess=.5))
         self.assertEqual(HttpPolicy(endpoint).connect()['family'], 'openpi')
 
     def test_predict_round_trip_flips_images_and_passes_state_and_prompt(self):
@@ -159,15 +161,42 @@ class BridgeProtocolTests(ServerCase):
         np.testing.assert_array_equal(bridge.canonical_to_openpi_libero(canonical), openpi_client)
 
     def test_bound_actions_rules(self):
-        clipped, count, excess = bridge.bound_actions([[0.]*6+[1.0499]])
-        self.assertEqual((clipped[0][6], count), (1., 1))
-        self.assertAlmostEqual(excess, .0499)
-        for bad in ([[0.]*6+[1.05]], [[0.]*6+[-1.2]]):
-            with self.subTest(value=bad), self.assertRaises(bridge.ActionRangeError):
-                bridge.bound_actions(bad)
-        for bad in ([[0.]*6], [[float('nan')]*7], np.zeros((33, 7)), np.zeros((0, 7))):
+        # Arm (dims 0-5): below the tolerance is clipped, at or above it is an error.
+        for dim in range(6):
+            row = [0.]*7
+            row[dim] = 1.0499
+            clipped, report = bridge.bound_actions([row])
+            self.assertEqual((clipped[0][dim], report['clipped_values'], report['gripper_clipped_values']), (1., 1, 0))
+            self.assertAlmostEqual(report['arm_max_excess'], .0499)
+            for bad in (1.05, -1.2):
+                row[dim] = bad
+                with self.subTest(dim=dim, value=bad), self.assertRaises(bridge.ActionRangeError):
+                    bridge.bound_actions([row])
+        # Gripper (dim 6): any finite value is clipped, keeping its sign (robosuite only uses the sign).
+        for value in (1.0499, 1.05, -1.0945, -1.2, 7.):
+            with self.subTest(gripper=value):
+                clipped, report = bridge.bound_actions([[0.]*6+[value]])
+                self.assertEqual(clipped[0][6], float(np.sign(value)))
+                self.assertEqual((report['clipped_values'], report['gripper_clipped_values']), (1, 1))
+                self.assertAlmostEqual(report['gripper_max_excess'], abs(value)-1.)
+                self.assertAlmostEqual(report['max_excess'], abs(value)-1.)
+                self.assertEqual(report['arm_max_excess'], 0.)
+        for bad in ([[0.]*6], [[float('nan')]*7], [[0.]*6+[float('inf')]], np.zeros((33, 7)), np.zeros((0, 7))):
             with self.subTest(shape=np.shape(bad)), self.assertRaises(ValueError):
                 bridge.bound_actions(bad)
+
+    def test_gripper_sign_is_all_robosuite_uses(self):
+        """The reason the gripper may be clipped: PandaGripper.format_action keeps only the sign (needs robosuite)."""
+        try:
+            from robosuite.models.grippers import PandaGripper
+        except ImportError:
+            self.skipTest('robosuite is not installed (lightweight checks)')
+        gripper = PandaGripper()
+        for raw in (-1.0945, 1.0554, 7.):
+            gripper.current_action = np.zeros(2)
+            unclipped = gripper.format_action(np.array([raw])).copy()
+            gripper.current_action = np.zeros(2)
+            np.testing.assert_array_equal(gripper.format_action(np.clip([raw], -1., 1.)), unclipped)
 
     def test_small_excess_is_clipped_and_reported(self):
         actions = np.zeros((10, 7))
@@ -176,30 +205,54 @@ class BridgeProtocolTests(ServerCase):
         transport = HttpPolicy(endpoint, timeout=5)
         transport.connect()
         result = transport.predict(make_observation())
-        self.assertEqual(result['clipped_values'], 3)
+        self.assertEqual((result['clipped_values'], result['gripper_clipped_values']), (3, 2))
         self.assertAlmostEqual(result['max_excess'], .01, places=9)
+        self.assertAlmostEqual(result['arm_max_excess'], .004, places=9)
+        self.assertAlmostEqual(result['gripper_max_excess'], .01, places=9)
         clipped = np.asarray(result['actions'])
         self.assertEqual((clipped[0, 6], clipped[3, 6], clipped[5, 0]), (1., -1., 1.))
         self.assertTrue(np.all(np.abs(clipped) <= 1.))   # the evaluation's strict range check passes
         stats = service.stats()
-        self.assertEqual((stats['clipped_values'], stats['clipped_responses'], stats['errors']), (3, 1, 0))
+        self.assertEqual((stats['clipped_values'], stats['clipped_responses'], stats['gripper_clipped_values'],
+                          stats['errors']), (3, 1, 2, 0))
         self.assertAlmostEqual(stats['max_excess'], .01, places=9)
 
-    def test_large_excess_is_an_error_and_nothing_is_clipped(self):
+    def test_large_gripper_excess_is_clipped_and_counted(self):
+        # The smoke test of 2026-11-29: probe_bs32 asked for -1.0945, which used to end the episode.
         actions = np.zeros((10, 7))
-        actions[2, 6] = 1.1
+        actions[2, 6], actions[7, 6] = -1.0945, 1.6
+        service, endpoint = self.serve(FakePolicy(actions))
+        transport = HttpPolicy(endpoint, timeout=5)
+        transport.connect()
+        result = transport.predict(make_observation())
+        self.assertNotIn('error', result)
+        clipped = np.asarray(result['actions'])
+        self.assertEqual((clipped[2, 6], clipped[7, 6]), (-1., 1.))
+        self.assertTrue(np.all(np.abs(clipped) <= 1.))
+        self.assertEqual((result['gripper_clipped_values'], result['arm_max_excess']), (2, 0.))
+        self.assertAlmostEqual(result['gripper_max_excess'], .6, places=9)
+        stats = service.stats()
+        self.assertEqual((stats['predictions'], stats['errors'], stats['gripper_large_excess_responses']), (1, 0, 1))
+        self.assertAlmostEqual(stats['gripper_max_excess'], .6, places=9)
+
+    def test_large_arm_excess_is_an_error_and_nothing_is_clipped(self):
+        actions = np.zeros((10, 7))
+        actions[2, 3], actions[4, 6] = 1.1, -1.03
         service, endpoint = self.serve(FakePolicy(actions))
         response = post(endpoint, make_observation())
         self.assertEqual(response['error_kind'], 'action_out_of_range')
         self.assertNotIn('actions', response)
         self.assertAlmostEqual(response['max_excess'], .1, places=9)
+        self.assertAlmostEqual(response['arm_max_excess'], .1, places=9)
+        self.assertAlmostEqual(response['gripper_max_excess'], .03, places=9)
         transport = HttpPolicy(endpoint, timeout=5)
         transport.connect()
-        with self.assertRaisesRegex(ValueError, r'outside \[-1, 1\] by 0\.1000 at step 2, dim 6'):
+        with self.assertRaisesRegex(ValueError, r'arm action outside \[-1, 1\] by 0\.1000 at step 2, dim 3'):
             transport.predict(make_observation())
         stats = service.stats()
         self.assertEqual((stats['errors'], stats['error_kinds'], stats['clipped_values'], stats['predictions']),
                          (2, {'action_out_of_range': 2}, 0, 0))
+        self.assertAlmostEqual(stats['arm_max_excess'], .1, places=9)
 
     def test_concurrent_requests_are_serialized(self):
         policy = FakePolicy(delay=.05)
@@ -485,6 +538,12 @@ class Pi05AdapterTests(ServerCase):
         policy = AdapterPolicy('pi05', endpoint=endpoint, timeout=5)
         self.addCleanup(policy.close)
         self.assertEqual(policy.describe()['adapter_status']['service_noise'], service.health()['noise'])
+
+    def test_episode_records_how_the_service_bounds_actions(self):
+        service, endpoint = self.serve(FakePolicy(), test_backend=False)
+        policy = AdapterPolicy('pi05', endpoint=endpoint, timeout=5)
+        self.addCleanup(policy.close)
+        self.assertEqual(policy.describe()['adapter_status']['service_action_bounds'], service.health()['action_bounds'])
 
 
 if __name__ == '__main__':
