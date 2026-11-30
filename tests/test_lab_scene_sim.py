@@ -13,8 +13,9 @@ except ImportError as error:        # lightweight environments without the simul
 
 from robolab.images import PROFILE_D455, RENDER_SIZE, content_box
 from robolab.lab_sampling import SamplingSettings, sample_lab_scene
-from robolab.lab_scene import (D455_UNITS, EXTERNAL_CAMERA_NAME, OBJECT_TABLE_SURFACE, OBJECT_TABLE_TOP,
-                               WRIST_CAMERA_NAME, LabLayout, _axis_rotation, external_camera_pose)
+from robolab.lab_scene import (D455_UNITS, EXTERNAL_CAMERA_NAME, LAB_BASE_XY, OBJECT_TABLE_SURFACE, OBJECT_TABLE_TOP,
+                               WRIST_CAMERA_NAME, CameraJitter, LabLayout, _axis_rotation, external_camera_pose,
+                               wrist_camera_pose_in_hand)
 from robolab.p4_osc import SyntheticOsc
 from robolab.p4_parts import TARGET
 
@@ -86,8 +87,12 @@ class LabSceneSimTests(unittest.TestCase):
         self.assertGreater(model.npair, 0)                 # anti-roll contacts for the cylinder family
 
         external = model.camera(EXTERNAL_CAMERA_NAME).id
-        expected, _, _ = external_camera_pose(layout)
-        np.testing.assert_allclose(data.cam_xpos[external], expected, atol=1e-9)
+        self.assertNotEqual(scene.camera_jitter, CameraJitter())          # decision 8: on in the data
+        expected, _, _ = external_camera_pose(layout, LAB_BASE_XY, scene.camera_jitter)
+        # The scene XML keeps 6 significant digits, so a jittered pose lands within about 5 um.
+        np.testing.assert_allclose(data.cam_xpos[external], expected, atol=1e-5)
+        lens, _, _ = wrist_camera_pose_in_hand(scene.camera_jitter)
+        np.testing.assert_allclose(model.cam_pos[model.camera(WRIST_CAMERA_NAME).id], lens, atol=1e-6)
         self.assertAlmostEqual(model.cam_fovy[external], D455_UNITS['external']['fovy_deg'], places=3)
         self.assertAlmostEqual(model.cam_fovy[model.camera(WRIST_CAMERA_NAME).id], D455_UNITS['wrist']['fovy_deg'],
                                places=3)
