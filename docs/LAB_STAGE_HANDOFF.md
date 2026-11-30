@@ -1,6 +1,12 @@
 # 实验室阶段交接（新对话从这里开始）
 
-更新：2026-11-25。**2026-11-27 起换到新电脑**：先读 [lab_handover/README.md](lab_handover/README.md)（旧电脑的进度记录、腕部相机研究记录，以及在新电脑上重新生成数据和检查点的步骤）。笔记本阶段已全部完成，之后的工作都在实验室电脑上进行。本文件汇总了此前所有对话里的背景、已经做出的决定、当前进度和下一步。新的对话（实验室电脑上的 Claude Code、云端的 Claude Code，或 claude.ai 网页对话）请先完整读完本文件，再动手。
+更新：2026-11-25（2026-11-30 补充新电脑的情况）。**2026-11-27 起换到新电脑**：先读 [lab_handover/README.md](lab_handover/README.md)（旧电脑的进度记录、腕部相机研究记录，以及在新电脑上重新生成数据和检查点的步骤）。
+
+> **新电脑（2026-11-30）**：
+> - 新电脑是原生 Ubuntu 20.04，项目全部放在 `~/VLA` 下，**每个终端先 `source ~/VLA/robolab_env.sh`**。
+> - 装环境、重新生成数据和 `probe_bs32`、冒烟测试、腕部支架说明书都已完成。
+> - 实际情况、问题和绕法、新旧电脑的结果对照，见 [lab_handover/NEW_LAB_PC.md](lab_handover/NEW_LAB_PC.md)。
+> - 本文第 4 节和第 7 节里的 WSL、C 盘、vhdx 工作盘、`~/projects/...` 路径都是旧电脑的。新电脑上分别对应：原生系统、数据盘、`~/VLA/...`。笔记本阶段已全部完成，之后的工作都在实验室电脑上进行。本文件汇总了此前所有对话里的背景、已经做出的决定、当前进度和下一步。新的对话（实验室电脑上的 Claude Code、云端的 Claude Code，或 claude.ai 网页对话）请先完整读完本文件，再动手。
 
 - **整体分析**请再读 [LAB_MASTER_PLAN.md](LAB_MASTER_PLAN.md)：从开始到现在再到以后的全景，包括所有建模尺寸、实验室布局、新数据生成器的设计要求、与之前计划的不同。
 - 零样本评估的完整结果见 [LAB_ZEROSHOT_REPORT.md](LAB_ZEROSHOT_REPORT.md)。
@@ -14,7 +20,7 @@
 **实验室电脑上的 Claude Code**（主要工作方式）：
 
 ```text
-这是我的毕业设计项目，之前的工作在另一台笔记本上完成，现在在实验室继续。请全程用中文，讲解要详细易懂。先完整阅读 ~/projects/robolab-studio/docs/LAB_STAGE_HANDOFF.md 和 docs/LAB_MASTER_PLAN.md，再读 ~/lab_logs/PROGRESS.md（实验室电脑上的进度记录），然后按交接文档第 6 节的顺序，从第一个未完成的任务接着做。动手之前先告诉我你的理解和计划。
+这是我的毕业设计项目，之前的工作在另一台笔记本上完成，现在在实验室继续。请全程用中文，讲解要详细易懂。先完整阅读 ~/VLA/robolab-studio/docs/LAB_STAGE_HANDOFF.md、docs/LAB_MASTER_PLAN.md 和 docs/lab_handover/NEW_LAB_PC.md，再读 ~/VLA/lab_logs/PROGRESS.md（实验室电脑上的进度记录），然后按交接文档第 6 节的顺序，从第一个未完成的任务接着做。动手之前先告诉我你的理解和计划。
 ```
 
 **云端 claude.ai 网页对话**（讨论方案、写论文；它不能在实验室电脑上运行命令）：先把第 9 节列出的文件上传到对话或项目知识库，再说：
@@ -65,11 +71,16 @@
 | 外部相机 | 物体桌**正对面**、离地约 **1.30 m**（比桌面高约 56 cm、远边外约 30 cm、俯视约 43°）；备选左侧 1.30 m | 仿真对比结果，见 [LAB_CAMERA_STUDY.md](LAB_CAMERA_STUDY.md) |
 | 腕部相机要倾斜 | 倾角 ≈ arctan(偏移 ÷ 镜头到指尖中心距离) − 20°；偏移 6/8/10 cm 时约倾 10°/20°/30°；具体值在仿真里选定 | 同上 |
 | 训练、评估都用实验室机器生成的数据 | 用 `outputs/p4d_lab` 及以后在实验室生成的数据 | 不同显卡渲染的图像有细微差别；训练和评估同一台机器才能保证输入一致 |
-| 磁盘 | 第 1–4 步在 C 盘做，始终留 15 GB 以上；1 TB 移动固态硬盘作为工作盘（第 7 节）；**硬盘到之前不生成新数据集、不开始正式训练** | 用户 2026-11-20 决定 |
+| 磁盘（旧电脑） | 第 1–4 步在 C 盘做，始终留 15 GB 以上；1 TB 移动固态硬盘作为工作盘（第 7 节）；**硬盘到之前不生成新数据集、不开始正式训练** | 用户 2026-11-20 决定 |
 | 批量 32 | 之后所有要比较的模型都用批量 32；`max_token_len` 保持 π₀.₅ 的默认值 200 | 用户 2026-11-25 决定，依据 [LAB_LORA_PROBE.md](LAB_LORA_PROBE.md) |
 | 正式训练的规则 | 每个模型的训练步数用 2,000 条试训的验证曲线来定；M1、M2、M3 各跑 2–3 个随机种子；学习率的 `decay_steps` 和 `num_train_steps` 对齐，所有要比较的模型完全一致；`keep_period` 设为 10,000，用验证集挑出最好的检查点后删掉其余的（删除前问用户）；长时间训练前设 Windows 不睡眠、推迟自动更新重启，中断后用 `--resume` 续训。详见 LAB_MASTER_PLAN 14.2 节 | 用户 2026-11-25 决定；训练时间不是约束 |
+| 新电脑全部放进 `~/VLA` | 仓库、openpi、uv 和 Python、缓存、权重、日志都放在数据盘 `~/VLA` 下；不改共用账号的 `~/.bashrc` 和全局配置，用环境文件绕开 | 用户 2026-11-27 决定，见 [lab_handover/NEW_LAB_PC.md](lab_handover/NEW_LAB_PC.md) |
+| 新电脑的数据以本机为准 | 指纹核对物理 195/204 一致。按 PROJECT_REPORT 15.3 节选项 ②，以新电脑默认设置生成的 `outputs/p4d_lab` 为准，论文记为实验室版本；重跑的规则教师评估作为新参照 | 用户 2026-11-29 决定，见 NEW_LAB_PC.md 第 6 节 |
+| 腕部支架 | 第一台 D455；镜头偏离手的轴线 65 mm、仿真高度 10 mm（真机镜头在法兰面前方 16 mm）、倾角 36.8°；光轴穿过抓取点；支架夹在手掌外壳上 | 用户 2026-11-29 决定，见 [WRIST_MOUNT_SPEC.md](WRIST_MOUNT_SPEC.md) |
 
-## 4. 实验室电脑
+## 4. 实验室电脑（旧电脑，2026-11-27 前）
+
+新电脑（原生 Ubuntu 20.04，RTX 6000 Ada 48 GB，62 GiB 内存）的情况和安装位置见 [lab_handover/NEW_LAB_PC.md](lab_handover/NEW_LAB_PC.md) 第 1–2 节。下面是旧电脑的。
 
 | 项目 | 情况 |
 | --- | --- |
@@ -155,32 +166,32 @@
 | 2 | ~~复核桥接服务并合并 `pi05-bridge`~~ | **已完成（2026-11-23，PR #11）**。“固定噪声”、观测改用无损 PNG、把桥接测试加进 CI 由另一个对话合成一个单独的 PR（见第 7 节）；官方 LIBERO 复现留到显卡空闲时 |
 | 3 | ~~现有数据转 LeRobot 格式~~ | **已完成（2026-11-23）**，见 5.4 节。接触相关标签以后通过转换脚本的 `EXTRA_FIELDS` 加进同一份数据，按“部位表”设计、不写死粗端/细端 |
 | 4 | ~~写 π₀.₅ LoRA 配置并做短时训练~~ | **已完成**（2026-11-23 测量，见 [LAB_LORA_PROBE.md](LAB_LORA_PROBE.md)；2026-11-25 用户定批量 32，之后所有要比较的模型都用 32）。测试检查点 `probe_bs32` 留着做冒烟测试（见第 7 节） |
-| 5 | 相机（**另一个对话的 PR 合并后再做**） | 在仿真里定腕部相机偏移、高度、倾角和外部相机位置，输出 3D 打印支架的尺寸说明；两台 D455 内参已读（2026-11-25，[D455_CAMERA_PARAMS.md](D455_CAMERA_PARAMS.md)：第一台 fovy 63.789°、第二台 65.031°），确定哪台在腕部后按相机填进 `robolab/lab_scene.py`；装好后真机照片与仿真画面叠图核对 |
-| 6 | 工作盘（移动硬盘到货后） | 按第 7 节建 vhdx 工作盘并挂进 WSL；`outputs/` 和 openpi 检查点目录换成链接 |
+| 5 | 相机：**腕部支架说明书已完成**（2026-11-30，PR #17，[WRIST_MOUNT_SPEC.md](WRIST_MOUNT_SPEC.md)）；第一台 D455 在腕部，已填进 `robolab/lab_scene.py`；剩下装好后的叠图核对 | 在仿真里定腕部相机偏移、高度、倾角和外部相机位置，输出 3D 打印支架的尺寸说明；两台 D455 内参已读（2026-11-25，[D455_CAMERA_PARAMS.md](D455_CAMERA_PARAMS.md)：第一台 fovy 63.789°、第二台 65.031°），确定哪台在腕部后按相机填进 `robolab/lab_scene.py`；装好后真机照片与仿真画面叠图核对 |
+| 6 | ~~工作盘（移动硬盘到货后）~~ | **新电脑不需要**：项目都在数据盘 `~/VLA` 上（NEW_LAB_PC.md 第 2 节）。原计划是按第 7 节建 vhdx 工作盘并挂进 WSL |
 | 7 | 新数据生成器（实验室布局） | 先写设计说明给用户和导师确认；再分阶段实现：A0（通用部位格式 + 通用规则教师，用两段式短棒验证）→ A（参数化日常物体）→ 按四层留出生成新测试场景（约 360 条），跑规则教师和零样本（新的 M0）→ 生成 2,000 条试训 → B（PartNet）、C（奇怪形状）→ 扩到 5,000 条。详见 LAB_MASTER_PLAN 第 12–13 节 |
 | 8 | 训练基线和本文方法，做对比评估 | 见第 8 节；正式训练的规则见第 3 节和 LAB_MASTER_PLAN 14.2 节；开始前先用 `probe_bs32` 做冒烟测试（见第 7 节） |
 
 ## 7. 注意事项和已知问题
 
-- **夹爪裁剪规则**：评估框架把超出 [−1, 1] 的动作判为策略错误。桥接服务的规则是：超出不到 0.05 的裁剪到 ±1 并记录次数和最大超出量；超出 0.05 及以上的报错、不裁剪。零样本评估中最大超出 0.0244，只发生在夹爪一维。
+- **夹爪裁剪规则**：评估框架把超出 [−1, 1] 的动作判为策略错误。桥接服务的规则是：超出不到 0.05 的裁剪到 ±1 并记录次数和最大超出量；超出 0.05 及以上的报错、不裁剪。零样本评估中最大超出 0.0244，只发生在夹爪一维。**2026-11-29 冒烟测试**：只训练 300 步的 `probe_bs32` 夹爪输出 −1.0945 和 −1.0554，超出 0.05 以上，两条都判为策略错误提前结束。正式评估前要定微调模型夹爪超出的处理：保持严格、只对夹爪放宽，或总是裁剪到 ±1（[lab_handover/NEW_LAB_PC.md](lab_handover/NEW_LAB_PC.md) 第 8 节）。
 - **图像方向**：数据集和评估用的是“规范图像”（左上角为原点）。`pi05_libero` 按 openpi 的 LIBERO 示例训练，原始 robosuite 图像旋转 180°，**等价于对规范图像做水平翻转 `image[:, ::-1]`**。训练和推理必须用同一种方向。
 - **8 维状态**与 openpi LIBERO 示例相同：末端位置 3 + 末端姿态轴角 3 + 两指关节 2。夹爪朝下时轴角在 ±π 附近跳变，数据里有完整的夹爪位姿矩阵，必要时可换成连续表示。`pi05_libero` 本身不读状态（π₀.₅ 不加状态 token，且 `discrete_state_input=False`）。
 - **动作块**：`pi05_libero` 一次输出 10 步，按官方做法每次执行前 5 步（评估用 `--execute-steps 5`），训练和评估要一致。评估时 `--timeout 60`，推理服务要常驻并预热，服务设 `XLA_PYTHON_CLIENT_PREALLOCATE=false`（否则 JAX 预占约 36 GB，4 个仿真进程的渲染会抢不到显存）。
 - **停止评估的顺序**：先停评估（对主进程发 SIGTERM，它会等每个进程做完当前这条），再停服务；先停服务的话，正在跑的条目会被记成策略错误，且 `--resume` 不会重跑。`--resume` 时参数从 `eval_config.json` 读，`summary.json` 的 `elapsed_wall_s` 只记本次用时。
-- **复跑噪声**：openpi 每处理一次请求就从同一个随机数种子切出新噪声，噪声取决于请求到达顺序；所以模型评估的复跑不会逐字节一致（规则教师会）。
+- **复跑噪声**：openpi 每处理一次请求就从同一个随机数种子切出新噪声，噪声取决于请求到达顺序；所以模型评估的复跑不会逐字节一致（规则教师会）。PR #14（2026-11-29 合并）改为按观测内容生成固定噪声，冒烟测试的复跑已经逐字节一致。
 - **检查点占空间**：实测每个 9.6 GB（params 6.0 GB + train_state 3.1 GB，见 [LAB_LORA_PROBE.md](LAB_LORA_PROBE.md)）。openpi 每 `save_interval`（默认 1,000）步存一次，只保留最新的一个，再加上步数是 `keep_period` 整数倍的（默认 5,000）。正式训练把 `keep_period` 设为 10,000（3 万步时留第 1 万、2 万步和最后一步共 3 个，约 29 GB）；用验证集挑出最好的检查点后删掉其余的（删除前问用户）。
 - **`scripts/openpi_robolab.py` 目前只适合短时测量**：只在最后一步存检查点（`keep_period=None`），没设学习率计划（openpi 默认的 `decay_steps` 固定是 30,000，不跟总步数走），没有 `--seed` 和 `--resume` 选项。正式训练前要改，见 LAB_MASTER_PLAN 14.2 节。
-- **工作盘（1 TB 移动固态硬盘，预计 2026-11-20 的下一周到货）**：格式化为 NTFS，固定盘符；在上面建一个 vhdx 虚拟磁盘，挂进 WSL（`wsl --mount --vhd <路径> --name robodata`，挂载点 `/mnt/wsl/robodata`），格式化成 ext4；**用 mkfs 格式化之前，必须先把 `lsblk` 的输出给用户确认**；再把 `outputs/` 和 openpi 的检查点目录换成指向它的链接；`outputs` 换成链接后，在 `.git/info/exclude` 里加一行 `/outputs`（`.gitignore` 里的 `outputs/` 不匹配同名链接）。5,000 条时三份数据都能保留；只有扩到 1 万条才需要“每批转换后清理中间文件”，自动删除默认关闭，要用户同意才打开。
-- **空间回收**：在 WSL 里删文件不会让 C 盘变大。如需回收，WSL 3.x 可用 `wsl --manage Ubuntu-22.04 --set-sparse true`（先 `wsl --shutdown`），要在 Windows 的 PowerShell 里做，会关掉 WSL 里的 Claude Code。
+- **（旧电脑，新电脑不需要）工作盘（1 TB 移动固态硬盘，预计 2026-11-20 的下一周到货）**：格式化为 NTFS，固定盘符；在上面建一个 vhdx 虚拟磁盘，挂进 WSL（`wsl --mount --vhd <路径> --name robodata`，挂载点 `/mnt/wsl/robodata`），格式化成 ext4；**用 mkfs 格式化之前，必须先把 `lsblk` 的输出给用户确认**；再把 `outputs/` 和 openpi 的检查点目录换成指向它的链接；`outputs` 换成链接后，在 `.git/info/exclude` 里加一行 `/outputs`（`.gitignore` 里的 `outputs/` 不匹配同名链接）。5,000 条时三份数据都能保留；只有扩到 1 万条才需要“每批转换后清理中间文件”，自动删除默认关闭，要用户同意才打开。
+- **（旧电脑）空间回收**：在 WSL 里删文件不会让 C 盘变大。如需回收，WSL 3.x 可用 `wsl --manage Ubuntu-22.04 --set-sparse true`（先 `wsl --shutdown`），要在 Windows 的 PowerShell 里做，会关掉 WSL 里的 Claude Code。
 - **相机视场角**：D455 彩色相机规格有两种说法（90°×65° 或 86°×57°）。实测 1280×800 下第一台 89.67°×63.79°、第二台 91.06°×65.01°，两台焦距差 2.4%，仿真里每台用自己的 fovy（[D455_CAMERA_PARAMS.md](D455_CAMERA_PARAMS.md)）。openpi 把 1280×800 缩放到 224×140 再补边成 224×224，新数据的仿真图像应按同样方式处理。
 - **WSL 与 USB 相机**：WSL 默认看不到 USB 设备，读内参在 Windows 上做（方法见 [D455_CAMERA_PARAMS.md](D455_CAMERA_PARAMS.md) 第 6 节）。
-- **控制真机的电脑**：Franka 一般接一台装了实时内核的 Ubuntu 电脑，很可能不是当前这台，需要确认。
+- **控制真机的电脑**：Franka 一般接一台装了实时内核的 Ubuntu 电脑，很可能不是当前这台，需要确认。新电脑是 5.15 generic 内核，不是实时内核。
 - **现有代码写死了“两个部位”**：`p4_parts.PARTS`、`p4_dataset_export.PART_IDS`（2 表示两段都有）、`p5_eval.other_part()`、按部位的指令模板、界面里的 `PARTS`。新生成器要改成按“部位表”的通用格式。
 - **`lab_xml_hook` 只把旧场景的物体抬到桌面高度**，水平位置仍是旧范围；新生成器要按物体桌（底座前 0.30–0.70 m、左右 ±0.40 m）重新采样。
 - **`HF_LEROBOT_HOME` 必须前后一致**：设成 `~/projects/robolab-studio/outputs/lerobot`。转换脚本、openpi 的 `compute_norm_stats.py` 和 `train.py` 都通过 `$HF_LEROBOT_HOME/<repo_id>` 找数据；同时设 `HF_HUB_OFFLINE=1`，数据缺文件时报错而不是去下载。
 - **openpi 配置写在我们的仓库里**：`scripts/openpi_robolab.py` 在运行时把配置注册进 openpi 的 `_CONFIGS_DICT`，**不改 openpi 的 `src/openpi/training/config.py`**。桥接服务的 `load_openpi_policy` 也用 `get_config`，以后加载我们训练出的模型前也要先注册。
 - **显存上限**：只设 `XLA_PYTHON_CLIENT_PREALLOCATE=false` 时，JAX 的分配上限仍是显卡的 75%（约 36 GiB）；要用到约 43 GiB，需同时设 `XLA_PYTHON_CLIENT_MEM_FRACTION=0.9`。
-- **另一个对话正在做的 PR**（合并前**不要改** `robolab/policy.py`、`robolab/p5_eval.py`、`scripts/serve_openpi_bridge.py`、`tests/test_openpi_bridge.py`、`.github/workflows/checks.yml`）：评估发给模型的图像现在是 JPEG（质量 95），训练数据是无损的，要改成无损 PNG；把 `tests/test_openpi_bridge.py` 加进 GitHub 的自动检查；“固定噪声”：用观测内容（图像、指令、`episode_tick`）的哈希作随机种子，生成 (10, 32) 的噪声传给 `policy.infer(obs, noise=...)`，不用 `observation_id`（它只是请求计数）。这个 PR 也会让桥接服务能加载我们注册的配置。**合并后**：先用测试检查点 `outputs/openpi_checkpoints/pi05_robolab_lora/probe_bs32/299` 做一次冒烟测试（训练出的检查点 → 桥接服务 → 评估 2 条），确认桥接服务能加载我们注册的 LoRA 配置，在正式训练前做；第 5 步相机也等合并后再做。
+- **（已完成：这个 PR 是 #14，2026-11-29 合并；冒烟测试 2026-11-29 在新电脑上做完，见 [lab_handover/NEW_LAB_PC.md](lab_handover/NEW_LAB_PC.md) 第 8 节）另一个对话正在做的 PR**（合并前**不要改** `robolab/policy.py`、`robolab/p5_eval.py`、`scripts/serve_openpi_bridge.py`、`tests/test_openpi_bridge.py`、`.github/workflows/checks.yml`）：评估发给模型的图像现在是 JPEG（质量 95），训练数据是无损的，要改成无损 PNG；把 `tests/test_openpi_bridge.py` 加进 GitHub 的自动检查；“固定噪声”：用观测内容（图像、指令、`episode_tick`）的哈希作随机种子，生成 (10, 32) 的噪声传给 `policy.infer(obs, noise=...)`，不用 `observation_id`（它只是请求计数）。这个 PR 也会让桥接服务能加载我们注册的配置。**合并后**：先用测试检查点 `outputs/openpi_checkpoints/pi05_robolab_lora/probe_bs32/299` 做一次冒烟测试（训练出的检查点 → 桥接服务 → 评估 2 条），确认桥接服务能加载我们注册的 LoRA 配置，在正式训练前做；第 5 步相机也等合并后再做。
 - **待办**：在官方 LIBERO 任务上复现 `pi05_libero` 的成绩，证明“真实推理”接口正确；等显卡空闲时做。
 
 ## 8. 研究方案（训练与对比实验）
@@ -224,14 +235,16 @@
 | 实验室场景尺寸和相机位置 | [LAB_CAMERA_STUDY.md](LAB_CAMERA_STUDY.md) |
 | 两台 D455 的实测内参（第一台、第二台） | [D455_CAMERA_PARAMS.md](D455_CAMERA_PARAMS.md) |
 | 安装 | [INSTALL.md](INSTALL.md) |
+| 新电脑（Ubuntu 20.04）的情况、问题和绕法、结果对照 | [lab_handover/NEW_LAB_PC.md](lab_handover/NEW_LAB_PC.md) |
+| 腕部 D455 支架尺寸 | [WRIST_MOUNT_SPEC.md](WRIST_MOUNT_SPEC.md) |
 | 硬件 | [HARDWARE_PROFILE.md](HARDWARE_PROFILE.md) |
 | 按日期的开发记录 | [NEXT_CHAT_HANDOFF.md](NEXT_CHAT_HANDOFF.md) |
 
-**给云端 claude.ai 对话上传的文件**：本文件、`LAB_MASTER_PLAN.md`、`LAB_ZEROSHOT_REPORT.md`、`PROJECT_REPORT.md`、`P4_DATASET_FORMAT.md`、`P5_EVAL_FORMAT.md`、`VLA_INTEGRATION.md`、`LAB_CAMERA_STUDY.md`、`D455_CAMERA_PARAMS.md`，以及实验室电脑上的 `~/lab_logs/PROGRESS.md`。这份进度记录不在 GitHub 上，要从实验室电脑拷出来。
+**给云端 claude.ai 对话上传的文件**：本文件、`LAB_MASTER_PLAN.md`、`LAB_ZEROSHOT_REPORT.md`、`PROJECT_REPORT.md`、`P4_DATASET_FORMAT.md`、`P5_EVAL_FORMAT.md`、`VLA_INTEGRATION.md`、`LAB_CAMERA_STUDY.md`、`D455_CAMERA_PARAMS.md`、`lab_handover/NEW_LAB_PC.md`、`WRIST_MOUNT_SPEC.md`，以及实验室电脑上的 `~/VLA/lab_logs/PROGRESS.md`。这份进度记录不在 GitHub 上，要从实验室电脑拷出来。
 
 ## 10. 常用命令
 
-在实验室电脑上，先进入项目目录 `cd ~/projects/robolab-studio`，确认没有激活 `~/vla/.venv`：
+在实验室电脑上，先进入项目目录 `cd ~/projects/robolab-studio`，确认没有激活 `~/vla/.venv`。**新电脑**：先 `source ~/VLA/robolab_env.sh`，再 `cd ~/VLA/robolab-studio`；openpi 的 `norm-stats` 和 `train` 用 `scripts/lab_pc/run_openpi_robolab.py` 启动（[lab_handover/NEW_LAB_PC.md](lab_handover/NEW_LAB_PC.md) 第 5 节）。
 
 ```bash
 git pull
@@ -278,4 +291,4 @@ uv run scripts/compute_norm_stats.py --config-name <配置名>
 XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/train.py <配置名> --exp-name=<实验名> --overwrite
 ```
 
-**回到实验室那次对话**：在 WSL 里先 `cd ~`，再运行 `claude --resume bd700079-2201-4111-a0c8-1e0c0df671de`；接不回来就按第 0 节开新对话。
+**回到实验室那次对话（旧电脑）**：在 WSL 里先 `cd ~`，再运行 `claude --resume bd700079-2201-4111-a0c8-1e0c0df671de`；接不回来就按第 0 节开新对话。
