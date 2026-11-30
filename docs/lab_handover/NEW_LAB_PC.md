@@ -207,6 +207,18 @@ REGENERATE.md 第 2 节第 2 步要求：如果物理过程不一致，就停下
     - 结果：默认设置下两个进程 26/26 不同（最大差 0.0068）；`--xla_gpu_deterministic_ops=true` 和关掉自动调优这两种设置，都能做到逐位相同，推理约 128–130 ms，默认约 76 ms。
     - 用户决定桥接服务默认加 `--xla_gpu_deterministic_ops=true`（`--deterministic`），见 [VLA_INTEGRATION.md](../VLA_INTEGRATION.md)。
 
+### 8.2 确定性设置下、重启服务前后各跑一次（2026-11-30，提交 832b072）
+
+服务启动 → 评估 → 停服务，连做两次，输出分别在 `outputs/lab_smoke_probe_bs32_v3a` 和 `_v3b`，命令和上面相同。
+
+- 两次的就绪日志都是 `"compute": {"xla_deterministic_ops": true, "xla_flags": "--xla_gpu_deterministic_ops=true"}`，每条结果的 `adapter_status.service_compute` 也和它相同。
+- **两次完全相同**：
+  - 2 条评估和 1 条复跑的 `trace.jsonl`、`result.json`、全部关键帧图片逐字节相同；
+  - 135 次请求的记录除了时间戳和耗时以外逐项相同。
+- 每次都是：2 条跑满 222 步，0 错误，`recheck_identical` 为 true。共裁剪 642 个数值，全是夹爪，夹爪最大超出 0.446，机械臂 0。
+- 服务加载 8.2 秒，预热 5.2 秒（以前是 16.6 秒）；平均推理 124–126 ms（以前约 75 ms）。评估用时 55–60 秒，和以前差不多；这里只有 1 个评估进程，推理慢一点不明显。
+- 这次的动作和 8.1 节（默认设置）不同，这在意料之中：确定性模式用的是另一组 GPU 计算方法。以后正式评估都在确定性模式下做，结果之间可以直接比较。
+
 ## 9. GitHub 推送
 
 这台电脑上原有的 gh 登录对本仓库只有只读权限，全局的 git 身份和凭据也不是这个仓库用的。2026-11-29 起这样配置，全局设置都没有改：
