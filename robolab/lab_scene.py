@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from .p4_parts import TARGET
+from .p4_parts import TARGET, SteppedBar
 from .p4_pilot_scene import OBSTACLE
 
 ROBOT_BASE = 'robot0_base'
@@ -173,3 +173,266 @@ def lab_xml_hook(layout=LabLayout(), cameras=(), wrist=None, d455_body=True, ext
         return ET.tostring(root, encoding='unicode')
 
     return hook
+
+
+# ---------------------------------------------------------------------------------------------------
+# Lab scenes for the new data generator (docs/DATA_GENERATOR_DESIGN.md section 2; phase A0-2).
+#
+# A LabScene installs the whole lab layout in one rebuild: the Panda on its table, the target and
+# 0-2 box obstacles on the object table, and the scene's two policy cameras moved to the lab's D455
+# poses (the external unit takes the old agent-view camera's name, the wrist unit the eye-in-hand
+# camera's), so every consumer of those names keeps working. Images are rendered 16:10 and padded to
+# 224 x 224 like the real D455 -> openpi client path (robolab.images). The arm starts from the old
+# datasets' initial pose moved by a small end-effector offset solved with inverse kinematics.
+
+LAB_BASE_XY = (-.6, 0.)                 # the Panda base in the P4 scene; checked at install
+EXTERNAL_CAMERA = dict(beyond_far_edge_m=.30, height_m=1.30)   # LAB_CAMERA_STUDY.md: facing the robot
+WRIST_MOUNT = dict(offset=.065, height=.010, tilt_deg=36.8)    # WRIST_MOUNT_SPEC.md (o65_h10)
+EXTERNAL_CAMERA_NAME = 'agentview'      # the lab's second D455 (camera2)
+WRIST_CAMERA_NAME = 'robot0_eye_in_hand'    # the lab's first D455 (camera1), on the hand
+OBJECT_TABLE_BODY = 'lab_object_table'
+OBJECT_TABLE_TOP = OBJECT_TABLE_BODY+'_top'          # the visible table top (does not collide)
+OBJECT_TABLE_SURFACE = OBJECT_TABLE_BODY+'_surface'  # the colliding plane at the top's height
+OBSTACLE_PREFIX = 'p4_obstacle_'
+OBSTACLE_STYLE = dict(density='420', rgba='.25 .51 .68 1', friction='.9 .02 .001')   # as the P4 obstacle
+DROP_CLEARANCE_M = .001                 # bodies start this far above the table top
+IK_TOLERANCE_M = 1e-7
+IK_TOLERANCE_RAD = 1e-6
+
+
+@dataclass(frozen=True)
+class LabObstacle:
+    """A box standing on the object table; position relative to the robot base, metres and degrees."""
+    x_from_base_m: float
+    y_m: float
+    yaw_deg: float
+    half_size_m: tuple
+
+
+@dataclass(frozen=True)
+class CameraJitter:
+    """Mounting errors of the two D455 units (design decision 8; zero = nominal). Offsets are along the
+    camera's own right, up and backward axes; rotations are about the same axes, in degrees."""
+    external_offset_m: tuple = (0., 0., 0.)
+    external_rotation_deg: tuple = (0., 0., 0.)
+    wrist_offset_m: tuple = (0., 0., 0.)
+    wrist_rotation_deg: tuple = (0., 0., 0.)
+
+
+def _axis_rotation(axis, degrees):
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    x, y, z = axis
+    return np.array([[c+x*x*(1-c), x*y*(1-c)-z*s, x*z*(1-c)+y*s],
+                     [y*x*(1-c)+z*s, c+y*y*(1-c), y*z*(1-c)-x*s],
+                     [z*x*(1-c)-y*s, z*y*(1-c)+x*s, c+z*z*(1-c)]])
+
+
+def jitter_camera(position, xyaxes, forward, offset_m=(0., 0., 0.), rotation_deg=(0., 0., 0.)):
+    """Move a camera by an offset in its own axes and rotate it about its right, up and backward axes."""
+    if not any(offset_m) and not any(rotation_deg):
+        return np.asarray(position, float), np.asarray(xyaxes, float), np.asarray(forward, float)
+    right, up = np.asarray(xyaxes[:3], float), np.asarray(xyaxes[3:], float)
+    frame = np.stack([right, up, -np.asarray(forward, float)], axis=1)       # columns: right, up, back
+    local = np.eye(3)
+    for axis, degrees in zip(np.eye(3), rotation_deg):
+        local = local @ _axis_rotation(axis, degrees)
+    turned = frame @ local
+    moved = np.asarray(position, float)+frame @ np.asarray(offset_m, float)
+    return moved, np.r_[turned[:, 0], turned[:, 1]], -turned[:, 2]
+
+
+def external_camera_pose(layout=LabLayout(), base_xy=LAB_BASE_XY, jitter=CameraJitter()):
+    """World pose of the external D455: beyond the object table's far edge, aimed at the table centre."""
+    _, far = layout.object_table_x(base_xy[0])
+    position = np.array([far+EXTERNAL_CAMERA['beyond_far_edge_m'], base_xy[1], EXTERNAL_CAMERA['height_m']])
+    target = layout.workspace_center(base_xy[0])+[0., base_xy[1], 0.]
+    forward = (target-position)/np.linalg.norm(target-position)
+    return jitter_camera(position, camera_axes(position, target), forward,
+                         jitter.external_offset_m, jitter.external_rotation_deg)
+
+
+def wrist_camera_pose_in_hand(jitter=CameraJitter()):
+    """Pose of the wrist D455's RGB lens in the hand frame (WRIST_MOUNT_SPEC.md)."""
+    position, xyaxes, forward, _ = wrist_camera_pose(WRIST_MOUNT['offset'], WRIST_MOUNT['height'],
+                                                     WRIST_MOUNT['tilt_deg'])
+    return jitter_camera(position, xyaxes, forward, jitter.wrist_offset_m, jitter.wrist_rotation_deg)
+
+
+def world_to_image(points, position, xyaxes, forward, intrinsics):
+    """Project world points with a camera pose; returns (uv pixels, depth) in the calibration
+    convention (x right, y down, z forward)."""
+    right, up = np.asarray(xyaxes[:3], float), np.asarray(xyaxes[3:], float)
+    rotation = np.stack([right, -up, np.asarray(forward, float)])            # rows: camera axes
+    local = (np.asarray(points, float)-np.asarray(position, float)) @ rotation.T
+    uv = (local @ np.asarray(intrinsics, float).T)[:, :2]/local[:, 2:3]
+    return uv, local[:, 2]
+
+
+def solve_pose_ik(model, data, robot, position, rotation, *, iterations=200):
+    """Joint angles that put the robot's end-effector site at a world pose (damped least squares,
+    joint limits respected). Raises if the pose is not reached within IK_TOLERANCE_*."""
+    import mujoco
+
+    scratch = mujoco.MjData(model)
+    scratch.qpos[:] = data.qpos
+    jp, jr = np.zeros((3, model.nv)), np.zeros((3, model.nv))
+    quat, vector = np.zeros(4), np.zeros(3)
+    low, high = robot.limits[:, 0], robot.limits[:, 1]
+    for _ in range(iterations):
+        mujoco.mj_forward(model, scratch)
+        translation = np.asarray(position)-scratch.site_xpos[robot.site]
+        mujoco.mju_mat2Quat(quat, (np.asarray(rotation) @ scratch.site_xmat[robot.site].reshape(3, 3).T).ravel())
+        if quat[0] < 0:
+            quat *= -1
+        mujoco.mju_quat2Vel(vector, quat, 1.)
+        if np.linalg.norm(translation) <= IK_TOLERANCE_M and np.linalg.norm(vector) <= IK_TOLERANCE_RAD:
+            return scratch.qpos[robot.qadr].copy()
+        mujoco.mj_jacSite(model, scratch, jp, jr, robot.site)
+        jacobian = np.r_[jp[:, robot.vadr], jr[:, robot.vadr]]
+        error = np.r_[translation, vector]
+        step = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T+1e-6*np.eye(6), error)
+        scratch.qpos[robot.qadr] = np.clip(scratch.qpos[robot.qadr]+np.clip(step, -.1, .1), low, high)
+    raise ValueError('start pose is not reachable within the IK tolerance')
+
+
+@dataclass(frozen=True)
+class LabScene:
+    """A planned lab scene. Positions are relative to the robot base (x forward, y left), metres."""
+    scene_id: str
+    family: str
+    split: str
+    bar: SteppedBar
+    x_from_base_m: float
+    y_m: float
+    yaw_deg: float
+    obstacles: tuple = ()
+    start_offset_m: tuple = (0., 0., 0.)     # end-effector offset from the nominal start pose (world axes)
+    start_yaw_deg: float = 0.                # end-effector turn about the world vertical
+    camera_jitter: CameraJitter = CameraJitter()
+    anti_roll: bool = True                   # rolling-resistant table contacts for the cylinder family
+    held_out_phrasing: bool = False
+    layout: LabLayout = LabLayout()
+
+    @property
+    def part_table(self):
+        from .p4_parts import PART_TABLE
+        return PART_TABLE
+
+    @property
+    def obstacle_bodies(self):
+        return tuple(f'{OBSTACLE_PREFIX}{index}' for index in range(len(self.obstacles)))
+
+    @property
+    def obstacle_joints(self):
+        return tuple(name+'_joint' for name in self.obstacle_bodies)
+
+    @property
+    def obstacle_geoms(self):
+        return tuple(name+'_box' for name in self.obstacle_bodies)
+
+    @property
+    def rolled(self):
+        from .p5_variation import ANTI_ROLL_FAMILIES
+        return self.anti_roll and self.family in ANTI_ROLL_FAMILIES
+
+    def target_world_xy(self, base_xy=LAB_BASE_XY):
+        return base_xy[0]+self.x_from_base_m, base_xy[1]+self.y_m
+
+    def install(self, engine, xml_hook=None):
+        """Build the scene into a freshly loaded P4 engine (engine.load_task first) with one rebuild."""
+        from .images import PROFILE_D455
+        from .p4_parts import DISTRACTOR
+        from .p4_pilot_scene import shape_family
+        from .p5_variation import ANTI_ROLL_PAIR
+
+        layout = self.layout
+        self.bar.install(engine, rebuild=False)
+        root = ET.fromstring(engine.base_xml)
+        world = root.find('worldbody')
+        bodies = {body.get('name'): body for body in root.iter('body')}
+        base = bodies[ROBOT_BASE]
+        base_x, base_y, base_z = map(float, base.get('pos').split())
+        if (base_x, base_y, base_z) != (LAB_BASE_XY[0], LAB_BASE_XY[1], 0.):
+            raise ValueError('lab scenes need the P4 Panda base at the LIBERO position')
+        base.set('pos', _fmt((base_x, base_y, layout.robot_table_height)))
+        top = layout.object_table_height
+
+        target = bodies[TARGET]
+        x, y = self.target_world_xy()
+        half_yaw = math.radians(self.yaw_deg)/2
+        target.set('pos', _fmt((x, y, top+DROP_CLEARANCE_M)))
+        target.set('quat', _fmt((math.cos(half_yaw), 0., 0., math.sin(half_yaw))))
+        shape_family(target, self.family)
+
+        world.remove(bodies[DISTRACTOR])
+        for name, obstacle in zip(self.obstacle_bodies, self.obstacles):
+            half = obstacle.half_size_m
+            half_yaw = math.radians(obstacle.yaw_deg)/2
+            body = ET.SubElement(world, 'body', name=name, pos=_fmt((base_x+obstacle.x_from_base_m, base_y+obstacle.y_m,
+                                                                     top+half[2]+DROP_CLEARANCE_M)),
+                                 quat=_fmt((math.cos(half_yaw), 0., 0., math.sin(half_yaw))))
+            ET.SubElement(body, 'freejoint', name=name+'_joint')
+            ET.SubElement(body, 'geom', name=name+'_box', type='box', group='1', size=_fmt(half), **OBSTACLE_STYLE)
+
+        front = layout.front_edge_x(base_x)
+        y_shift = layout.base_to_short_edge-layout.robot_table_length/2
+        _table(world, 'lab_robot_table', front-layout.robot_table_width, front,
+               base_y-layout.robot_table_length/2-y_shift, base_y+layout.robot_table_length/2-y_shift,
+               layout.robot_table_height, layout, collide=True)
+        near, far = layout.object_table_x(base_x)
+        table = ET.SubElement(world, 'body', name=OBJECT_TABLE_BODY)
+        _table(table, OBJECT_TABLE_BODY, near, far, base_y-layout.object_table_length/2,
+               base_y+layout.object_table_length/2, top, layout, collide=False)
+        # The table collides as a plane (a half-space at the top's height, hidden in group 3). Against a
+        # box top MuJoCo gives a lying cylinder one contact point and the cylinder bar rocks and rolls;
+        # a plane gives the line contact the floor scenes had. Nothing in the workspace reaches below it.
+        ET.SubElement(table, 'geom', name=OBJECT_TABLE_SURFACE, type='plane', group='3', rgba='0 0 0 0',
+                      pos=_fmt(((near+far)/2, base_y, top)),
+                      size=_fmt(((far-near)/2, layout.object_table_length/2, .01)))
+
+        cameras = {camera.get('name'): camera for camera in root.iter('camera')}
+        position, xyaxes, _ = external_camera_pose(layout, (base_x, base_y), self.camera_jitter)
+        self._place_camera(cameras[EXTERNAL_CAMERA_NAME], position, xyaxes, D455_UNITS['external']['fovy_deg'])
+        position, xyaxes, forward = wrist_camera_pose_in_hand(self.camera_jitter)
+        self._place_camera(cameras[WRIST_CAMERA_NAME], position, xyaxes, D455_UNITS['wrist']['fovy_deg'])
+        centre, _, half = d455_body_box(position, xyaxes, forward)
+        ET.SubElement(bodies[HAND_BODY], 'geom', name='lab_wrist_d455_body', type='box', group='1', contype='0',
+                      conaffinity='0', rgba='.12 .12 .13 1', pos=_fmt(centre), xyaxes=_fmt(xyaxes), size=_fmt(half))
+
+        if self.rolled:
+            contact = root.find('contact')
+            if contact is None:
+                contact = ET.SubElement(root, 'contact')
+            ET.SubElement(contact, 'exclude', body1=TARGET, body2=OBJECT_TABLE_BODY)
+            for geom in target.findall('geom'):
+                ET.SubElement(contact, 'pair', geom1=geom.get('name'), geom2=OBJECT_TABLE_SURFACE, **ANTI_ROLL_PAIR)
+
+        engine.base_xml = ET.tostring(root, encoding='unicode')
+        if xml_hook is not None:
+            engine.base_xml = xml_hook(self, engine.base_xml)
+        engine._rebuild()
+        self._start_pose(engine)
+        engine.image_profile = PROFILE_D455
+        engine._set_checkpoint()
+
+    @staticmethod
+    def _place_camera(camera, position, xyaxes, fovy_deg):
+        for key in ('quat', 'axisangle', 'euler', 'zaxis', 'xyaxes'):
+            camera.attrib.pop(key, None)
+        camera.set('pos', _fmt(position))
+        camera.set('xyaxes', _fmt(xyaxes))
+        camera.set('fovy', f'{fovy_deg:.6g}')
+
+    def _start_pose(self, engine):
+        """Move the end effector by the scene's offset and yaw from the old datasets' start pose."""
+        import mujoco
+
+        model, data, robot = engine.model, engine.data, engine.robot
+        position = data.site_xpos[robot.site]+np.asarray(self.start_offset_m, float)
+        rotation = _axis_rotation((0., 0., 1.), self.start_yaw_deg) @ data.site_xmat[robot.site].reshape(3, 3)
+        joints = solve_pose_ik(model, data, robot, position, rotation)
+        data.qpos[robot.qadr] = joints
+        data.qvel[robot.vadr] = 0.
+        mujoco.mj_forward(model, data)
+        robot.targets[:] = joints
+        robot.servo[:] = joints

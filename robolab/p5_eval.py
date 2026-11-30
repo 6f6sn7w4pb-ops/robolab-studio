@@ -327,11 +327,18 @@ def episode_metrics(case, outcome, rows, error=None, parts=PART_TABLE):
     disturb_angle = disturb_move = 0.
     first_contact = next((row['tick'] for row in rows if row['finger_target_contacts']), None)
     if rested is not None:
-        reference_obstacle = np.asarray(rested['obstacle_position_m'])
+        # Lab scenes record every obstacle ('obstacle_positions_m', possibly none); the first datasets'
+        # floor scenes have exactly one ('obstacle_position_m').
+        several = 'obstacle_positions_m' in rested
+        reference_obstacle = np.asarray(rested['obstacle_positions_m' if several else 'obstacle_position_m'])
         reference_target = rested['target_pose']
         for row in rows[SETTLE_TICKS:]:
-            obstacle_moved = max(obstacle_moved, float(np.linalg.norm(np.asarray(row['obstacle_position_m'])
-                                                                       - reference_obstacle)))
+            if several:
+                shift = np.asarray(row['obstacle_positions_m']).reshape(-1, 3)-reference_obstacle.reshape(-1, 3)
+                obstacle_moved = max([obstacle_moved, *np.linalg.norm(shift, axis=1).tolist()])
+            else:
+                obstacle_moved = max(obstacle_moved, float(np.linalg.norm(np.asarray(row['obstacle_position_m'])
+                                                                           - reference_obstacle)))
             if first_contact is not None and row['tick'] >= first_contact-1:
                 continue
             disturb_move = max(disturb_move, float(np.linalg.norm(np.asarray(row['target_pose'][:3])
@@ -401,7 +408,11 @@ def run_eval_episode(engine, case, policy, directory, *, language='en', horizon=
     observe = Observer(engine, instruction, language)
     target = int(model.joint(parts.body+'_joint').qposadr[0])
     qadr_z = target+2
-    obstacle = int(model.joint(OBSTACLE_JOINT).qposadr[0])
+    obstacle_joints = getattr(case.scene, 'obstacle_joints', None)      # lab scenes: 0-2 obstacles
+    if obstacle_joints is None:
+        obstacle = int(model.joint(OBSTACLE_JOINT).qposadr[0])
+    else:
+        obstacles = [int(model.joint(name).qposadr[0]) for name in obstacle_joints]
     evidence = PartEvidence(case.part, float(engine.data.qpos[qadr_z]), sample_period_s=OSC_PERIOD_S, parts=parts)
     initial_sha = hashlib.sha256(canonical_json(engine.data.qpos.tolist())).hexdigest()
     policy.reset(EpisodeContext(engine, osc, case, instruction, language, parts))
@@ -437,8 +448,10 @@ def run_eval_episode(engine, case, policy, directory, *, language='en', horizon=
                 break
             observed = evidence.observe(sample, sample['state_at_solver']['qpos'][qadr_z])
             qpos = engine.data.qpos
+            placed = (dict(obstacle_position_m=qpos[obstacle:obstacle+3].tolist()) if obstacle_joints is None else
+                      dict(obstacle_positions_m=[qpos[address:address+3].tolist() for address in obstacles]))
             row = dict(tick=tick, queried=queried, action=action, state=observation['state'].tolist(),
-                       target_pose=qpos[target:target+7].tolist(), obstacle_position_m=qpos[obstacle:obstacle+3].tolist(),
+                       target_pose=qpos[target:target+7].tolist(), **placed,
                        actual_part=observed['actual_part'], per_finger_parts=observed['per_finger_parts'],
                        lift_m=observed['lift_m'], obstacle_contacts=observed['obstacle_contacts'],
                        finger_target_contacts=sum(c['pair_role'] == 'finger_target' and c['load_bearing']

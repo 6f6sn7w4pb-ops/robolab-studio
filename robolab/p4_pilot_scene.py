@@ -14,6 +14,20 @@ TEST_PROMPTS = {
 }
 
 
+def shape_family(target, family):
+    """Turn the stepped bar's two box segments (SteppedBar.install) into the family's shapes, in place."""
+    for geom in target.findall('geom'):
+        half_length, half_width, half_height = map(float, geom.attrib['size'].split())
+        x = float(geom.attrib['pos'].split()[0])
+        if family == 'cylinder_step':
+            geom.attrib.update(type='cylinder', size=f'{half_width} {half_length}',
+                               pos=f'{x} 0 {half_width}', quat='0.7071067811865476 0 0.7071067811865476 0')
+        elif family == 'ellipsoid_step':
+            # The lobes overlap axially, so the visual part boundary belongs to one rigid body.
+            geom.attrib.update(type='ellipsoid', size=f'{half_length+.010} {half_width} {half_height}',
+                               pos=f'{x} 0 {half_height}')
+
+
 @dataclass(frozen=True)
 class PilotScene:
     scene_id: str
@@ -39,16 +53,7 @@ class PilotScene:
         angle = radians(self.yaw_deg)/2
         target.set('pos', f'{self.target_xy[0]} {self.target_xy[1]} .001')
         target.set('quat', f'{cos(angle)} 0 0 {sin(angle)}')
-        for geom in target.findall('geom'):
-            half_length, half_width, half_height = map(float, geom.attrib['size'].split())
-            x = float(geom.attrib['pos'].split()[0])
-            if self.family == 'cylinder_step':
-                geom.attrib.update(type='cylinder', size=f'{half_width} {half_length}',
-                                   pos=f'{x} 0 {half_width}', quat='0.7071067811865476 0 0.7071067811865476 0')
-            elif self.family == 'ellipsoid_step':
-                # The lobes overlap axially, so the visual part boundary belongs to one rigid body.
-                geom.attrib.update(type='ellipsoid', size=f'{half_length+.010} {half_width} {half_height}',
-                                   pos=f'{x} 0 {half_height}')
+        shape_family(target, self.family)
         body = world.find(f"body[@name='{DISTRACTOR}']")
         half = self.obstacle_half_size_m
         body.clear()

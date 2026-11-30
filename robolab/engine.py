@@ -70,6 +70,9 @@ class Engine:
         self.robot_meta = None
         self.robot_adapter = 'panda_joint_pd'
         self.checkpoint = None
+        # None: the P4 square 224 x 224 views. robolab.images.PROFILE_D455 (set by lab scenes): render
+        # 16:10 and resize-with-pad to 224 x 224 like the real D455 -> openpi client path.
+        self.image_profile = None
         self.home_camera = self.camera_state()
         self.spawn_position = [0, -.1, .15]
         self.execution_runner = None
@@ -646,15 +649,23 @@ class Engine:
         renderer=self.renderer
         renderer._gl_context.make_current()
         old=(renderer._width,renderer._height,renderer._rect)
+        padded=self.image_profile is not None
+        if padded:
+            from .images import PROFILE_D455, RENDER_SIZE, resize_with_pad
+            if self.image_profile!=PROFILE_D455:
+                raise ValueError('Unknown image profile')
+            width,height=RENDER_SIZE
+        else:
+            width=height=224
         try:
             # Square viewport, not a distorted resize of the editor's 3:2 view.
-            renderer._width=renderer._height=224
-            renderer._rect=mujoco.MjrRect(0,0,224,224)
+            renderer._width,renderer._height=width,height
+            renderer._rect=mujoco.MjrRect(0,0,width,height)
             for name in ('agentview','robot0_eye_in_hand'):
                 renderer.update_scene(data,camera=name,scene_option=self.options)
                 # Canonical model-independent RGB: top-left origin, OpenCV axes.
                 # Training-specific flips/crops belong in the model adapter.
-                images[name]=renderer.render()
+                images[name]=resize_with_pad(renderer.render()) if padded else renderer.render()
         finally:
             renderer._width,renderer._height,renderer._rect=old
         return images
@@ -686,11 +697,18 @@ class Engine:
         result={}
         for name in ('agentview','robot0_eye_in_hand'):
             i=self.model.camera(name).id
-            f=112/math.tan(math.radians(float(self.model.cam_fovy[i]))/2)
             rotation=data.cam_xmat[i].reshape(3,3)@np.diag([1.,-1.,-1.])
             transform=np.eye(4); transform[:3,:3]=rotation; transform[:3,3]=data.cam_xpos[i]
-            result[name]={'K':[[f,0,111.5],[0,f,111.5],[0,0,1]],'T_world_camera':transform.tolist(),
+            if self.image_profile is None:
+                f=112/math.tan(math.radians(float(self.model.cam_fovy[i]))/2)
+                k=[[f,0,111.5],[0,f,111.5],[0,0,1]]
+            else:
+                from .images import RENDER_SIZE, padded_intrinsics
+                k=padded_intrinsics(float(self.model.cam_fovy[i]),*RENDER_SIZE).tolist()
+            result[name]={'K':k,'T_world_camera':transform.tolist(),
                           'image_rotation_deg':0,'units':'m','convention':'x-right,y-down,z-forward'}
+            if self.image_profile is not None:
+                result[name]['image_profile']=self.image_profile
         return result
 
     def camera_state(self):

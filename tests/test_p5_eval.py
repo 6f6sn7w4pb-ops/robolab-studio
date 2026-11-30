@@ -90,6 +90,27 @@ class MetricTests(unittest.TestCase):
             row['obstacle_position_m'] = [.1, .2, .031]      # the initial drop before the rested tick
         self.assertFalse(episode_metrics(Case(), outcome(), settle_only)['collision'])
 
+    def test_lab_scene_rows_carry_any_number_of_obstacles(self):
+        def lab_rows(count, moved=None, shift=0.):
+            result = []
+            for row in rows():
+                placed = [[.1*k, .2, .03] for k in range(count)]
+                if moved is not None and row['tick'] >= SETTLE_TICKS+5:
+                    placed[moved][0] += shift
+                row = {key: value for key, value in row.items() if key != 'obstacle_position_m'}
+                result.append(dict(row, obstacle_positions_m=placed))
+            return result
+
+        none = episode_metrics(Case(), outcome(), lab_rows(0))
+        self.assertTrue(none['success'])
+        self.assertEqual(none['obstacle_max_displacement_m'], 0.)
+        still = episode_metrics(Case(), outcome(), lab_rows(2, moved=1, shift=OBSTACLE_MOVED_M/2))
+        self.assertTrue(still['success'] and not still['collision'])
+        self.assertAlmostEqual(still['obstacle_max_displacement_m'], OBSTACLE_MOVED_M/2)
+        pushed = episode_metrics(Case(), outcome(), lab_rows(2, moved=1, shift=OBSTACLE_MOVED_M))
+        self.assertTrue(pushed['collision'])
+        self.assertIn('obstacle_moved', pushed['failure_reasons'])
+
     def test_finger_obstacle_contact_is_a_collision(self):
         metrics = episode_metrics(Case(), outcome(obstacle_frames=3), rows())
         self.assertTrue(metrics['collision'])
