@@ -77,6 +77,7 @@
 | 新电脑全部放进 `~/VLA` | 仓库、openpi、uv 和 Python、缓存、权重、日志都放在数据盘 `~/VLA` 下；不改共用账号的 `~/.bashrc` 和全局配置，用环境文件绕开 | 用户 2026-11-27 决定，见 [lab_handover/NEW_LAB_PC.md](lab_handover/NEW_LAB_PC.md) |
 | 新电脑的数据以本机为准 | 指纹核对物理 195/204 一致。按 PROJECT_REPORT 15.3 节选项 ②，以新电脑默认设置生成的 `outputs/p4d_lab` 为准，论文记为实验室版本；重跑的规则教师评估作为新参照 | 用户 2026-11-29 决定，见 NEW_LAB_PC.md 第 6 节 |
 | 夹爪裁剪（`robolab-action-bounds-v2`） | 桥接服务把夹爪一维总是裁剪到 ±1（并单独记录超出量），机械臂 6 维保持“超出不到 0.05 裁剪、超出更多报错”；评估框架仍对超出 [−1, 1] 的动作判策略错误。所有模型（零样本 M0、M1–M3）用同一规则；M0 最大只超出 0.0244，结果不变 | 用户 2026-11-30 决定。robosuite 的 Panda 夹爪只看指令的正负号，裁剪不改变仿真；冒烟测试中 300 步的模型夹爪输出 −1.0945 被误判为失败 |
+| 评估用确定性计算 | 桥接服务默认加 `XLA_FLAGS=--xla_gpu_deterministic_ops=true`，服务重启后同一请求的输出逐位相同；推理约慢 69% | 用户 2026-11-30 决定，依据当天的实测（[VLA_INTEGRATION.md](VLA_INTEGRATION.md)） |
 | 腕部支架 | 第一台 D455；镜头偏离手的轴线 65 mm、仿真高度 10 mm（真机镜头在法兰面前方 16 mm）、倾角 36.8°；光轴穿过抓取点；支架夹在手掌外壳上 | 用户 2026-11-29 决定，见 [WRIST_MOUNT_SPEC.md](WRIST_MOUNT_SPEC.md) |
 
 ## 4. 实验室电脑（旧电脑，2026-11-27 前）
@@ -179,7 +180,7 @@
 - **8 维状态**与 openpi LIBERO 示例相同：末端位置 3 + 末端姿态轴角 3 + 两指关节 2。夹爪朝下时轴角在 ±π 附近跳变，数据里有完整的夹爪位姿矩阵，必要时可换成连续表示。`pi05_libero` 本身不读状态（π₀.₅ 不加状态 token，且 `discrete_state_input=False`）。
 - **动作块**：`pi05_libero` 一次输出 10 步，按官方做法每次执行前 5 步（评估用 `--execute-steps 5`），训练和评估要一致。评估时 `--timeout 60`，推理服务要常驻并预热，服务设 `XLA_PYTHON_CLIENT_PREALLOCATE=false`（否则 JAX 预占约 36 GB，4 个仿真进程的渲染会抢不到显存）。
 - **停止评估的顺序**：先停评估（对主进程发 SIGTERM，它会等每个进程做完当前这条），再停服务；先停服务的话，正在跑的条目会被记成策略错误，且 `--resume` 不会重跑。`--resume` 时参数从 `eval_config.json` 读，`summary.json` 的 `elapsed_wall_s` 只记本次用时。
-- **复跑噪声**：openpi 每处理一次请求就从同一个随机数种子切出新噪声，噪声取决于请求到达顺序；所以模型评估的复跑不会逐字节一致（规则教师会）。PR #14（2026-11-29 合并）改为按观测内容生成固定噪声，冒烟测试的复跑已经逐字节一致。
+- **复跑噪声**：openpi 每处理一次请求就从同一个随机数种子切出新噪声，噪声取决于请求到达顺序；所以模型评估的复跑不会逐字节一致（规则教师会）。PR #14（2026-11-29 合并）改为按观测内容生成固定噪声，冒烟测试的复跑已经逐字节一致。服务重启后结果原来会有 bfloat16 级的差别；2026-11-30 起桥接服务默认打开 XLA 的确定性计算（`--deterministic`），重启后也逐位相同，代价是每次推理约 128 ms，原来约 76 ms（[VLA_INTEGRATION.md](VLA_INTEGRATION.md)）。
 - **检查点占空间**：实测每个 9.6 GB（params 6.0 GB + train_state 3.1 GB，见 [LAB_LORA_PROBE.md](LAB_LORA_PROBE.md)）。openpi 每 `save_interval`（默认 1,000）步存一次，只保留最新的一个，再加上步数是 `keep_period` 整数倍的（默认 5,000）。正式训练把 `keep_period` 设为 10,000（3 万步时留第 1 万、2 万步和最后一步共 3 个，约 29 GB）；用验证集挑出最好的检查点后删掉其余的（删除前问用户）。
 - **`scripts/openpi_robolab.py` 目前只适合短时测量**：只在最后一步存检查点（`keep_period=None`），没设学习率计划（openpi 默认的 `decay_steps` 固定是 30,000，不跟总步数走），没有 `--seed` 和 `--resume` 选项。正式训练前要改，见 LAB_MASTER_PLAN 14.2 节。
 - **（旧电脑，新电脑不需要）工作盘（1 TB 移动固态硬盘，预计 2026-11-20 的下一周到货）**：格式化为 NTFS，固定盘符；在上面建一个 vhdx 虚拟磁盘，挂进 WSL（`wsl --mount --vhd <路径> --name robodata`，挂载点 `/mnt/wsl/robodata`），格式化成 ext4；**用 mkfs 格式化之前，必须先把 `lsblk` 的输出给用户确认**；再把 `outputs/` 和 openpi 的检查点目录换成指向它的链接；`outputs` 换成链接后，在 `.git/info/exclude` 里加一行 `/outputs`（`.gitignore` 里的 `outputs/` 不匹配同名链接）。5,000 条时三份数据都能保留；只有扩到 1 万条才需要“每批转换后清理中间文件”，自动删除默认关闭，要用户同意才打开。

@@ -13,7 +13,8 @@ registered from scripts/openpi_robolab.py, as training does. The checkpoint carr
 
 Protocol (the client is robolab.policy.HttpPolicy, used by the 'pi05' VlaAdapter):
   GET  /health   service, protocol=1, action_space=libero_osc_7d, family=openpi, model_loaded, config, checkpoint,
-                 noise (mode, scheme, seed, shape), action_bounds (scheme, arm_tolerance, gripper)
+                 noise (mode, scheme, seed, shape), action_bounds (scheme, arm_tolerance, gripper),
+                 compute (xla_deterministic_ops, xla_flags)
   GET  /stats    counters since start: requests, errors, clipping, inference and queue latency
   POST /predict  robolab.observation.v1 -> actions (N x 7), action_space, real_inference, is_mock, clipping report
                  (clipped_values, gripper_clipped_values, max_excess, arm_max_excess, gripper_max_excess),
@@ -51,6 +52,15 @@ gets the same noise, whatever else the service is doing; a different --noise-see
 equally reproducible sample (NumPy's default generator; openpi's lock file pins the NumPy version, so the
 draw is stable for a given openpi environment). Whether whole episodes repeat byte for byte also needs the
 GPU computation to be deterministic, which the evaluation's --recheck shows.
+
+Deterministic GPU computation (--deterministic, the default). By default XLA autotunes: when it compiles the
+model it times several GPU kernels and keeps the fastest, and timing noise can pick different kernels in
+different processes. Different kernels round bfloat16 differently, so after a service restart the same
+request (same noise key) gave actions up to 0.007 apart (2026-11-30, probe_bs32, 26 real observations;
+within one process the results were identical). With XLA_FLAGS=--xla_gpu_deterministic_ops=true two
+processes gave bit-identical actions, at 128 ms instead of 76 ms per inference (warm-up 5 s instead of
+16 s). The service adds that flag to XLA_FLAGS before JAX starts; --no-deterministic leaves XLA_FLAGS as it
+is. /health, the ready log and every evaluated episode (adapter_status.service_compute) record the choice.
 """
 import argparse
 import base64
@@ -94,6 +104,7 @@ ROBOLAB_CONFIGS = ROOT/'scripts'/'openpi_robolab.py'   # our LoRA training confi
 NOISE_MODES = ('seeded', 'policy')
 NOISE_SCHEME = 'robolab-openpi-noise-v1'
 NOISE_INPUTS = ('observation/state', 'observation/image', 'observation/wrist_image')
+DETERMINISTIC_XLA_FLAG = '--xla_gpu_deterministic_ops=true'
 
 
 class ActionRangeError(ValueError):
@@ -185,16 +196,30 @@ def bound_actions(actions, tolerance=CLIP_TOLERANCE):
     return np.clip(array, -1., 1.).tolist(), report
 
 
+def service_xla_flags(deterministic, existing=''):
+    """XLA_FLAGS for the service process: the existing flags, plus deterministic GPU ops when asked.
+
+    Must be applied before JAX initializes its GPU backend. Refuses existing flags that already set
+    xla_gpu_deterministic_ops, so the recorded choice is always the one in effect.
+    """
+    flags = (existing or '').split()
+    if any(flag.lstrip('-').split('=')[0] == 'xla_gpu_deterministic_ops' for flag in flags):
+        raise ValueError('XLA_FLAGS already sets xla_gpu_deterministic_ops; '
+                         'use --deterministic / --no-deterministic instead')
+    return ' '.join(flags+[DETERMINISTIC_XLA_FLAG] if deterministic else flags)
+
+
 class OpenpiBridge:
     """Request handling around any object with infer(dict, *, noise=None) -> {'actions': (N, 7)}: an openpi
     Policy, or a test fake (test_backend=True, which never claims real inference).
 
     noise='seeded' passes infer() noise derived from the observation (noise_key); it needs the model's
     noise_shape. noise='policy' leaves the noise to the Policy's own key sequence (order dependent).
+    compute describes how the GPU computes (main passes xla_deterministic_ops and xla_flags); None when unknown.
     """
 
     def __init__(self, policy, *, config_name, checkpoint, test_backend=False, tolerance=CLIP_TOLERANCE,
-                 request_log=None, noise='policy', noise_seed=0, noise_shape=None):
+                 request_log=None, noise='policy', noise_seed=0, noise_shape=None, compute=None):
         if noise not in NOISE_MODES:
             raise ValueError('noise must be one of '+', '.join(NOISE_MODES))
         if noise == 'seeded' and (noise_shape is None or len(noise_shape) != 2):
@@ -208,6 +233,7 @@ class OpenpiBridge:
         self.noise = noise
         self.noise_seed = int(noise_seed)
         self.noise_shape = None if noise_shape is None else tuple(int(n) for n in noise_shape)
+        self.compute = None if compute is None else dict(compute)
         self.inference_lock = threading.Lock()
         self.stats_lock = threading.Lock()
         self.started = time.time()
@@ -229,7 +255,7 @@ class OpenpiBridge:
         return dict(service=SERVICE, protocol=PROTOCOL, action_space=ACTION_SPACE, family=FAMILY,
                     model_loaded=True, test_backend=self.test_backend, config=self.config_name,
                     checkpoint=self.checkpoint, clip_tolerance=self.tolerance, action_bounds=self.action_bounds(),
-                    image_convention=IMAGE_CONVENTION, noise=self.noise_description())
+                    image_convention=IMAGE_CONVENTION, noise=self.noise_description(), compute=self.compute)
 
     def stats(self):
         with self.stats_lock:
@@ -424,6 +450,10 @@ def main(argv=None):
                              'gets the same noise; policy: openpi draws it in request order (how M0 ran)')
     parser.add_argument('--noise-seed', type=int, default=0,
                         help='mixed into the seeded noise; change it to draw a different reproducible sample')
+    parser.add_argument('--deterministic', action=argparse.BooleanOptionalAction, default=True,
+                        help=f'add {DETERMINISTIC_XLA_FLAG} to XLA_FLAGS (default), so a restarted service gives '
+                             'bit-identical actions (about 128 instead of 76 ms per inference on the lab PC); '
+                             '--no-deterministic keeps XLA autotuning, faster but not reproducible across restarts')
     args = parser.parse_args(argv)
     checkpoint = args.checkpoint.expanduser().resolve()
     if not (checkpoint/'params').is_dir():
@@ -431,9 +461,14 @@ def main(argv=None):
                      '(this service never downloads)')
     os.environ.setdefault('HF_HUB_OFFLINE', '1')
     os.environ.setdefault('TRANSFORMERS_OFFLINE', '1')
+    try:
+        os.environ['XLA_FLAGS'] = service_xla_flags(args.deterministic, os.environ.get('XLA_FLAGS', ''))
+    except ValueError as error:
+        parser.error(str(error))
+    compute = dict(xla_deterministic_ops=args.deterministic, xla_flags=os.environ['XLA_FLAGS'])
     log = lambda **event: print(json.dumps(event, ensure_ascii=False), flush=True)  # noqa: E731
     log(event='loading', config=args.config, checkpoint=str(checkpoint), python=sys.executable,
-        xla_preallocate=os.environ.get('XLA_PYTHON_CLIENT_PREALLOCATE', '<default: preallocate 75%>'))
+        xla_preallocate=os.environ.get('XLA_PYTHON_CLIENT_PREALLOCATE', '<default: preallocate 75%>'), compute=compute)
     began = time.perf_counter()
     config, policy = load_openpi_policy(args.config, checkpoint)
     load_s = round(time.perf_counter()-began, 3)
@@ -443,12 +478,12 @@ def main(argv=None):
     warm = warm_up(policy, libero_policy.make_libero_example(), noise_shape)
     request_log = args.request_log.open('a', encoding='utf-8') if args.request_log else None
     bridge = OpenpiBridge(policy, config_name=args.config, checkpoint=checkpoint, request_log=request_log,
-                          noise=args.noise, noise_seed=args.noise_seed, noise_shape=noise_shape)
+                          noise=args.noise, noise_seed=args.noise_seed, noise_shape=noise_shape, compute=compute)
     server = make_server(bridge, args.host, args.port)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
     log(event='ready', host=args.host, port=server.server_port, load_s=load_s, warmup=warm,
         clip_tolerance=CLIP_TOLERANCE, action_bounds=bridge.action_bounds(), image_convention=IMAGE_CONVENTION,
-        noise=bridge.noise_description())
+        noise=bridge.noise_description(), compute=compute)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

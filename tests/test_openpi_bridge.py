@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -317,6 +318,47 @@ class BridgeProtocolTests(ServerCase):
         self.assertEqual(process.returncode, 0, process.stderr)
 
 
+class DeterministicComputeTests(unittest.TestCase):
+    """XLA's deterministic GPU ops are on by default, so a restarted service gives bit-identical actions."""
+
+    def test_service_xla_flags(self):
+        flag = '--xla_gpu_deterministic_ops=true'
+        self.assertEqual(bridge.service_xla_flags(True, ''), flag)
+        self.assertEqual(bridge.service_xla_flags(True, ' --xla_gpu_autotune_level=2 '), '--xla_gpu_autotune_level=2 '+flag)
+        self.assertEqual(bridge.service_xla_flags(False, '--xla_gpu_autotune_level=2'), '--xla_gpu_autotune_level=2')
+        self.assertEqual(bridge.service_xla_flags(False, ''), '')
+        for existing in ('--xla_gpu_deterministic_ops=false', '--xla_gpu_deterministic_ops', flag):
+            with self.subTest(existing=existing), self.assertRaises(ValueError):
+                bridge.service_xla_flags(True, existing)
+
+    def run_main(self, *args, xla_flags=None):
+        """Run main() up to the point where it would load openpi; return the process and its 'loading' events."""
+        code = ('import importlib.util, sys; spec = importlib.util.spec_from_file_location("b", sys.argv[1]); '
+                'module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); '
+                'module.main(sys.argv[2:])')
+        env = {key: value for key, value in os.environ.items() if key != 'XLA_FLAGS'}
+        if xla_flags is not None:
+            env['XLA_FLAGS'] = xla_flags
+        with tempfile.TemporaryDirectory() as checkpoint:
+            (Path(checkpoint)/'params').mkdir()
+            process = subprocess.run([sys.executable, '-c', code, str(SCRIPT), '--checkpoint', checkpoint, *args],
+                                     capture_output=True, text=True, timeout=60, cwd=ROOT, env=env)
+        events = [json.loads(line) for line in process.stdout.splitlines() if line.startswith('{')]
+        return process, [event for event in events if event.get('event') == 'loading']
+
+    def test_main_turns_deterministic_ops_on_before_loading(self):
+        _, loading = self.run_main()
+        self.assertEqual(loading[0]['compute'], dict(xla_deterministic_ops=True,
+                                                     xla_flags='--xla_gpu_deterministic_ops=true'))
+        _, loading = self.run_main('--no-deterministic', xla_flags='--xla_gpu_autotune_level=2')
+        self.assertEqual(loading[0]['compute'], dict(xla_deterministic_ops=False, xla_flags='--xla_gpu_autotune_level=2'))
+
+    def test_main_refuses_flags_that_already_choose(self):
+        process, loading = self.run_main(xla_flags='--xla_gpu_deterministic_ops=false')
+        self.assertEqual((process.returncode, loading), (2, []))
+        self.assertIn('xla_gpu_deterministic_ops', process.stderr)
+
+
 class ImageEncodingTests(ServerCase):
     """The model must receive the training-view pixels: lossless PNG, flipped the openpi LIBERO way."""
 
@@ -538,6 +580,14 @@ class Pi05AdapterTests(ServerCase):
         policy = AdapterPolicy('pi05', endpoint=endpoint, timeout=5)
         self.addCleanup(policy.close)
         self.assertEqual(policy.describe()['adapter_status']['service_noise'], service.health()['noise'])
+
+    def test_episode_records_how_the_service_computes(self):
+        compute = dict(xla_deterministic_ops=True, xla_flags='--xla_gpu_deterministic_ops=true')
+        service, endpoint = self.serve(FakePolicy(), test_backend=False, compute=compute)
+        policy = AdapterPolicy('pi05', endpoint=endpoint, timeout=5)
+        self.addCleanup(policy.close)
+        self.assertEqual(service.health()['compute'], compute)
+        self.assertEqual(policy.describe()['adapter_status']['service_compute'], compute)
 
     def test_episode_records_how_the_service_bounds_actions(self):
         service, endpoint = self.serve(FakePolicy(), test_backend=False)

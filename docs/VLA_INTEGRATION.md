@@ -116,6 +116,16 @@ PYTHONPATH="$PWD:/home/openvla/projects/openvla-oft:/home/openvla/projects/LIBER
 - 服务的 `/health` 会报告 `noise`（模式、方案、种子、形状），评估把它记进每条 `result.json` 的 `policy.adapter_status.service_noise`；固定噪声时，每次请求的 `noise_key`（前 16 位十六进制）会写进 `--request-log`。
 - 噪声固定只保证模型每次拿到相同的输入。整条轨迹能否逐字节复现，还要看显卡上的计算是否确定，以评估的 `--recheck` 结果为准。
 
+**确定性计算（`--deterministic`，默认打开，2026-11-30 起）**：
+- 原因：XLA 编译模型时默认做“自动调优”，把几种 GPU 计算方法实际跑一遍、留下最快的。计时有波动，不同进程可能选中不同的方法，bfloat16 的舍入就不同。
+- 2026-11-30 用 `probe_bs32` 和冒烟测试的 26 个真实观测实测：
+  - 默认设置下，同一进程内复跑一致；但服务重启后，同一请求（噪声编号相同）的动作最多差 0.007。
+  - 加上 `XLA_FLAGS=--xla_gpu_deterministic_ops=true` 后，两个进程的输出逐位相同。
+  - 代价是每次推理从约 76 ms 变成约 128 ms（实验室电脑，RTX 6000 Ada）；预热反而从 16 s 缩短到 5 s。
+- 服务在 JAX 启动前把这个参数加进 `XLA_FLAGS`。如果 `XLA_FLAGS` 里已经设了 `xla_gpu_deterministic_ops`，服务拒绝启动，以免记录的设置和实际不一致。`--no-deterministic` 保留自动调优：更快，但重启后不能逐位复现。
+- `/health` 和就绪日志里的 `compute`（`xla_deterministic_ops`、`xla_flags`）写明用的是哪种设置；评估把它记进每条结果的 `policy.adapter_status.service_compute`。
+- 只保证同一台电脑、同一套软件（驱动、JAX 版本）上可复现；换显卡或升级软件后，结果可能不同。
+
 ## 测试与边界
 
 ```bash
