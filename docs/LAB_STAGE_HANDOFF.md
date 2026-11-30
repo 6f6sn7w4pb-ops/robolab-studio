@@ -188,7 +188,7 @@
 - **相机视场角**：D455 彩色相机规格有两种说法（90°×65° 或 86°×57°）。实测 1280×800 下第一台 89.67°×63.79°、第二台 91.06°×65.01°，两台焦距差 2.4%，仿真里每台用自己的 fovy（[D455_CAMERA_PARAMS.md](D455_CAMERA_PARAMS.md)）。openpi 把 1280×800 缩放到 224×140 再补边成 224×224，新数据的仿真图像应按同样方式处理。
 - **WSL 与 USB 相机**：WSL 默认看不到 USB 设备，读内参在 Windows 上做（方法见 [D455_CAMERA_PARAMS.md](D455_CAMERA_PARAMS.md) 第 6 节）。
 - **控制真机的电脑**：Franka 一般接一台装了实时内核的 Ubuntu 电脑，很可能不是当前这台，需要确认。新电脑是 5.15 generic 内核，不是实时内核。
-- **现有代码写死了“两个部位”**：`p4_parts.PARTS`、`p4_dataset_export.PART_IDS`（2 表示两段都有）、`p5_eval.other_part()`、按部位的指令模板、界面里的 `PARTS`。新生成器要改成按“部位表”的通用格式。
+- **现有代码写死了“两个部位”**：`p4_parts.PARTS`、`p4_dataset_export.PART_IDS`（2 表示两段都有）、`p5_eval.other_part()`、按部位的指令模板、界面里的 `PARTS`。新生成器要改成按“部位表”的通用格式。2026-11-30 起（A0-1）：判定、指标、规则教师、录制和两个查看界面已经按部位表工作（`robolab/parts.py`），两段式短棒的输出逐字节不变；导出的 `PART_IDS` 和按部位的指令模板留到 A0-4（新的数据格式）再改。
 - **`lab_xml_hook` 只把旧场景的物体抬到桌面高度**，水平位置仍是旧范围；新生成器要按物体桌（底座前 0.30–0.70 m、左右 ±0.40 m）重新采样。
 - **`HF_LEROBOT_HOME` 必须前后一致**：设成 `~/projects/robolab-studio/outputs/lerobot`。转换脚本、openpi 的 `compute_norm_stats.py` 和 `train.py` 都通过 `$HF_LEROBOT_HOME/<repo_id>` 找数据；同时设 `HF_HUB_OFFLINE=1`，数据缺文件时报错而不是去下载。
 - **openpi 配置写在我们的仓库里**：`scripts/openpi_robolab.py` 在运行时把配置注册进 openpi 的 `_CONFIGS_DICT`，**不改 openpi 的 `src/openpi/training/config.py`**。桥接服务的 `load_openpi_policy` 也用 `get_config`，以后加载我们训练出的模型前也要先注册。

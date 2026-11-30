@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QTreeWi
 
 from .i18n import language_manager, set_text, tr
 from .p1_panel import open_directory
+from .parts import part_label_zh, valid_part_name
 
 
 PILOT_INDEX = 'robolab.p4_pilot_index.v1'
@@ -15,7 +16,6 @@ DATASET_INDEX = 'robolab.p4_dataset_index.v1'
 LIMITS = {PILOT_INDEX: (1_000_000, 25), OSC_INDEX: (1_000_000, 25), DATASET_INDEX: (8_000_000, 1000)}
 SPLITS = {'train':'训练划分', 'validation':'验证划分', 'test_unseen':'未见形状族', 'control':'物理对照',
           'osc_check':'OSC 闭环', 'test_instance':'已见形状族新实例'}
-PARTS = {'thick':'粗端', 'thin':'细端'}
 STATE = {'recording':'采集中', 'finalized':'已结束', 'cancelled':'已取消', 'verification_error':'校验出错'}
 
 
@@ -32,14 +32,14 @@ def read_pilot_index(path):
     if not isinstance(runs, list) or len(runs) > max_runs:
         raise ValueError('Invalid P4 pilot runs')
     for run in runs:
-        if (run['split'] not in SPLITS or run['part'] not in PARTS
+        if (run['split'] not in SPLITS or not valid_part_name(run['part'])
                 or type(run['files_verified']) is not bool
                 or Path(run['path']).is_absolute()
                 or not (path.parent/run['path']).resolve().is_relative_to(path.parent.resolve())):
             raise ValueError('Invalid P4 pilot row')
         if run['files_verified'] and type(run.get('outcome', {}).get('passed')) is not bool:
             raise ValueError('Verified P4 pilot row lacks a physical verdict')
-        if any(part not in PARTS for part in run.get('outcome', {}).get('held_parts', [])):
+        if not all(valid_part_name(part) for part in run.get('outcome', {}).get('held_parts', [])):
             raise ValueError('Invalid P4 pilot held part')
     return data
 
@@ -105,9 +105,9 @@ class PilotSummary(QDialog):
         self.table.clear()
         for run in runs:
             outcome = run.get('outcome', {})
-            held = ', '.join(tr(PARTS[part]) for part in outcome.get('held_parts', [])) or '—'
+            held = ', '.join(tr(part_label_zh(part)) for part in outcome.get('held_parts', [])) or '—'
             verdict = ('通过' if outcome.get('passed') is True else '未通过') if run['files_verified'] else '未校验'
-            item = QTreeWidgetItem([run['scene_id'], tr(SPLITS[run['split']]), tr(PARTS[run['part']]), held,
+            item = QTreeWidgetItem([run['scene_id'], tr(SPLITS[run['split']]), tr(part_label_zh(run['part'])), held,
                                    tr(verdict), str(run.get('rgb_pairs', '—'))])
             item.setData(0, Qt.ItemDataRole.UserRole, run)
             self.table.addTopLevelItem(item)

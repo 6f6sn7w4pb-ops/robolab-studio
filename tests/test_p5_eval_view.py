@@ -125,6 +125,26 @@ class EvalViewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_eval_summary(self.write([run(2)], schema='robolab.p4_dataset_index.v1'))
 
+    def test_any_part_name_is_shown_and_malformed_names_are_rejected(self):
+        handle = run(0)
+        handle.update(part='handle')
+        handle['outcome']['held_parts'] = ['handle_1']
+        handle['keyframes'][1]['actual_part'] = 'handle_1'
+        dialog = EvalSummary(self.write([run(1), handle]))
+        self.assertEqual(dialog.table.topLevelItem(0).text(2), '粗端')
+        self.assertEqual(dialog.table.topLevelItem(1).text(2), '把手')
+        dialog.table.setCurrentItem(dialog.table.topLevelItem(1))
+        self.assertIn('实际夹持 handle_1', dialog.detail.text())
+        self.assertIn('当前双指部位 handle_1', dialog.frame_label.text())
+        self.app._robolab_language.set_language('en')
+        self.assertEqual(dialog.table.topLevelItem(1).text(2), 'handle')
+        dialog.close()
+        for name in ('', 'Handle', '../x', 3, 'x'*65):
+            bad = run(2)
+            bad['part'] = name
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                read_eval_summary(self.write([bad]))
+
     def test_rate_text(self):
         self.assertEqual(rate_text(dict(count=3, rate=.75, ci95=[.3, .95]), 4), '3/4 · 75% [30–95]')
         self.assertEqual(rate_text(dict(count=0, rate=0., ci95=[0., .06]), 64), '0/64 · 0% [0–6]')

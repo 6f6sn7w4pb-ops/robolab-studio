@@ -27,6 +27,7 @@ import time
 import numpy as np
 
 from .contact_store import canonical_json
+from .p4_parts import PART_TABLE
 
 CONFIG_SCHEMA = 'robolab.p5_eval_config.v1'
 EPISODE_SCHEMA = 'robolab.p5_eval_episode.v1'
@@ -51,22 +52,18 @@ CAMERAS = ('agentview', 'robot0_eye_in_hand')
 IMAGE_ENCODINGS = ('png', 'jpeg')
 DEFAULT_IMAGE_ENCODING = 'png'
 LEGACY_IMAGE_ENCODING = 'jpeg'
-TARGET_JOINT = 'p4_stepped_bar_joint'
 OBSTACLE_JOINT = 'p4_distractor_joint'
-
-
-def other_part(part):
-    return 'thin' if part == 'thick' else 'thick'
 
 
 @dataclass
 class EpisodeContext:
-    """Handed to policy.reset(). Only privileged policies may touch engine/osc."""
+    """Handed to policy.reset(). Only privileged policies may touch engine/osc/parts."""
     engine: object
     osc: object
     case: object
     instruction: str
     language: str
+    parts: object = PART_TABLE      # part table of the target object; case.part is one of its types
 
 
 class EvalPolicy:
@@ -105,9 +102,10 @@ class TeacherPolicy(EvalPolicy):
         from .p4_osc import OSC_PERIOD_S
         from .p4_parts import PartWaypoints
 
-        part = context.case.part if self.aim == 'requested' else other_part(context.case.part)
+        parts = context.parts
+        aimed = parts.aim_for(context.case.part) if self.aim == 'requested' else parts.wrong_aim_for(context.case.part)
         self.osc = context.osc
-        self.commands = PartWaypoints(context.engine, part, align_yaw=True).commands(OSC_PERIOD_S)
+        self.commands = PartWaypoints(context.engine, aimed, align_yaw=True, parts=parts).commands(OSC_PERIOD_S)
         self.gripper = -1.
 
     def act(self, observation):
@@ -317,8 +315,12 @@ def _rotation_deg(model_quat_ref, quat):
     return float(np.degrees(np.arccos(np.clip(cosine, -1., 1.))))
 
 
-def episode_metrics(case, outcome, rows, error=None):
-    """Policy-agnostic verdict from the per-tick trace and the dataset's contact evidence."""
+def episode_metrics(case, outcome, rows, error=None, parts=PART_TABLE):
+    """Policy-agnostic verdict from the per-tick trace and the dataset's contact evidence.
+
+    case.part is the requested part type; the outcome lists part names of `parts`. Any part of another
+    type counts as the wrong part.
+    """
     ticks = len(rows)
     rested = rows[min(SETTLE_TICKS, ticks)-1] if ticks else None
     obstacle_moved = 0.
@@ -336,11 +338,13 @@ def episode_metrics(case, outcome, rows, error=None):
                                                                    - reference_target[:3])))
             disturb_angle = max(disturb_angle, _rotation_deg(reference_target[3:], row['target_pose'][3:]))
     part = case.part
-    other = other_part(part)
-    part_hit = part in outcome['contacted_parts']
-    wrong_part = other in outcome['contacted_parts']
+    others = parts.other_names(part)
+    part_hit = any(parts.answers(name, part) for name in outcome['contacted_parts'])
+    wrong_part = any(name in others for name in outcome['contacted_parts'])
+    requested_held = any(parts.answers(name, part) for name in outcome['held_parts'])
+    other_held = any(name in others for name in outcome['held_parts'])
     collision = outcome['finger_obstacle_frames'] > 0 or obstacle_moved >= OBSTACLE_MOVED_M
-    success = (error is None and part in outcome['held_parts'] and other not in outcome['held_parts']
+    success = (error is None and requested_held and not other_held
                and outcome['finger_obstacle_frames'] == 0 and obstacle_moved < OBSTACLE_MOVED_M)
     reasons = []
     if error is not None:
@@ -351,9 +355,9 @@ def episode_metrics(case, outcome, rows, error=None):
         reasons.append('other_part_contacted')
     if not outcome['lifted']:
         reasons.append('not_lifted')
-    if part not in outcome['held_parts']:
+    if not requested_held:
         reasons.append('requested_part_not_held')
-    if other in outcome['held_parts']:
+    if other_held:
         reasons.append('other_part_held')
     if outcome['finger_obstacle_frames']:
         reasons.append('finger_obstacle_contact')
@@ -374,31 +378,33 @@ def episode_metrics(case, outcome, rows, error=None):
 
 
 def run_eval_episode(engine, case, policy, directory, *, language='en', horizon=None, execute_steps=0,
-                     keyframe_every=KEYFRAME_EVERY, reference=None, anti_roll=False, appearance=()):
+                     keyframe_every=KEYFRAME_EVERY, reference=None, anti_roll=False, appearance=(), parts=PART_TABLE):
     """Run one closed-loop episode and write result.json, trace.jsonl, timing.json, keyframes/."""
     from PIL import Image
 
     from .p4_osc import OSC_PERIOD_S
     from .p4_osc_recording import TICKS
-    from .p4_parts import PartEvidence, TARGET
+    from .p4_parts import PartEvidence
     from .p5_variation import load_eval_scene
     from .policy import validate_actions
 
     horizon = horizon or TICKS
     if horizon <= SETTLE_TICKS:
         raise ValueError('horizon must exceed the settle reference tick')
+    parts.check_requested(case.part)
     directory.mkdir(parents=True, exist_ok=False)
     started = time.monotonic()
     osc, variant = load_eval_scene(engine, case.scene, anti_roll=anti_roll, appearance=appearance)
     model = engine.model
+    parts.check_model(model)
     instruction = case.instruction_en if language == 'en' else case.instruction_zh
     observe = Observer(engine, instruction, language)
-    qadr_z = int(model.joint(TARGET+'_joint').qposadr[0])+2
-    target = int(model.joint(TARGET_JOINT).qposadr[0])
+    target = int(model.joint(parts.body+'_joint').qposadr[0])
+    qadr_z = target+2
     obstacle = int(model.joint(OBSTACLE_JOINT).qposadr[0])
-    evidence = PartEvidence(case.part, float(engine.data.qpos[qadr_z]), sample_period_s=OSC_PERIOD_S)
+    evidence = PartEvidence(case.part, float(engine.data.qpos[qadr_z]), sample_period_s=OSC_PERIOD_S, parts=parts)
     initial_sha = hashlib.sha256(canonical_json(engine.data.qpos.tolist())).hexdigest()
-    policy.reset(EpisodeContext(engine, osc, case, instruction, language))
+    policy.reset(EpisodeContext(engine, osc, case, instruction, language, parts))
     rows, queue, queries, latencies = [], [], 0, []
     error = None
     keyframes = []
@@ -450,7 +456,7 @@ def run_eval_episode(engine, case, policy, directory, *, language='en', horizon=
                 keyframes.append(dict(tick=tick, actual_part=observed['actual_part'], lift_m=observed['lift_m'],
                                       files=names))
     outcome = evidence.result()
-    metrics = episode_metrics(case, outcome, rows, error)
+    metrics = episode_metrics(case, outcome, rows, error, parts)
     result = dict(schema=EPISODE_SCHEMA, status='finished', case=case.describe(), policy=policy.describe(),
                   language=language, instruction=instruction, horizon=horizon, execute_steps=execute_steps,
                   observation_layout=OBSERVATION_LAYOUT, action_space=observe.action_space, scene_variant=variant,

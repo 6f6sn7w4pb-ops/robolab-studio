@@ -11,7 +11,7 @@ from PIL import Image
 from .contact_geometry import point_to_local
 from .contact_overlay import restore_solver_pose
 from .contact_store import canonical_json
-from .p4_parts import (CONTROL_PERIOD_S, DISTRACTOR, GEOM_PART, INSTRUCTIONS, MIN_FORCE_N,
+from .p4_parts import (CONTROL_PERIOD_S, DISTRACTOR, GEOM_PART, INSTRUCTIONS, MIN_FORCE_N, PART_TABLE,
                        REQUIRED_CONTACT_S, REQUIRED_HOLD_S, REQUIRED_LIFT_M, TARGET, PartEvidence,
                        PartTeacher, SteppedBar)
 from .p4_pilot_scene import TEST_PROMPTS
@@ -101,9 +101,9 @@ def capture_pair(engine, shadow, sample, observed, requested, directory, *, incl
         images[camera] = dict(calibration[camera], file=relative.as_posix(), sha256=sha256(directory/relative),
                               sample_time_s=time, width=224, height=224, origin='top_left', encoding='png_rgb')
 
-    centers = {part: shadow.geom_xpos[engine.model.geom(geom).id].tolist() for geom, part in GEOM_PART.items()}
+    centers = {part: PART_TABLE.center_world(engine.model, shadow, part).tolist() for part in PART_TABLE.names}
     points = [{'contact_index': c['contact_index'], 'finger': c['finger'],
-               'part': GEOM_PART[c['other_geom_name']], 'position_world_m': c['position_world_m']}
+               'part': PART_TABLE.part_of_geom(c['other_geom_name']), 'position_world_m': c['position_world_m']}
               for c in sample['contacts'] if c['pair_role'] == 'finger_target' and c['surface_region'] == 'pad'
               and c['load_bearing'] and c['normal_force_N'] >= MIN_FORCE_N]
     for point in points:
