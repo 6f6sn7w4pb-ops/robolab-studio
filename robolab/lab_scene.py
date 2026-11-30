@@ -436,3 +436,16 @@ class LabScene:
         mujoco.mj_forward(model, data)
         robot.targets[:] = joints
         robot.servo[:] = joints
+
+
+def scene_from_description(description):
+    """The LabScene a manifest or plan describes (dataclasses.asdict of a LabScene)."""
+    values = dict(description)
+    values['bar'] = SteppedBar(**values['bar'])
+    values['obstacles'] = tuple(LabObstacle(item['x_from_base_m'], item['y_m'], item['yaw_deg'],
+                                            tuple(item['half_size_m'])) for item in values['obstacles'])
+    values['start_offset_m'] = tuple(values['start_offset_m'])
+    values['camera_jitter'] = CameraJitter(**{key: tuple(value) for key, value in values['camera_jitter'].items()})
+    values['layout'] = LabLayout(**{key: tuple(value) if isinstance(value, list) else value
+                                    for key, value in values['layout'].items()})
+    return LabScene(**values)
