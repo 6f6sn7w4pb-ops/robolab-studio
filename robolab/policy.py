@@ -148,8 +148,9 @@ class OpenpiAdapter(VlaAdapter):
         self.service_config=None
         self.service_noise=None
         self.service_action_bounds=None
+        self.service_compute=None
     def status(self): return dict(self.model_status.as_dict(),service_config=self.service_config,service_noise=self.service_noise,
-                                  service_action_bounds=self.service_action_bounds)
+                                  service_action_bounds=self.service_action_bounds,service_compute=self.service_compute)
     def load(self):
         if not self.transport: raise ValueError('请设置 openpi 推理服务地址（scripts/serve_openpi_bridge.py）；本操作不会下载权重或占用本机 GPU')
         health=self.transport.connect()
@@ -163,6 +164,9 @@ class OpenpiAdapter(VlaAdapter):
         # How the service bounds actions to [-1, 1] (robolab-action-bounds-v2: arm tolerance 0.05, gripper clipped);
         # services from before 2026-11-30 do not report it.
         self.service_action_bounds=health.get('action_bounds')
+        # Whether the service's GPU computation is reproducible across restarts (XLA deterministic ops, default
+        # since 2026-11-30); services from before then do not report it.
+        self.service_compute=health.get('compute')
         if health.get('checkpoint'): self.model_status.checkpoint=str(health['checkpoint'])
         self.model_status.stage='model_loaded'; self.model_status.model_loaded=True
         self.model_status.detail='服务报告模型已加载；等待一次真实推理验证'
