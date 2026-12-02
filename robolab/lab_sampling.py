@@ -4,9 +4,9 @@ Pure data with NumPy only: nothing here touches MuJoCo. Every number is a SHA-25
 (seed, scene key, field, attempt) (``p4_dataset.uniform``), so a scene key gives the same scene on any
 machine. Rejected draws move to the next attempt index of the same field.
 
-The three settings the design leaves to the user and advisor are parameters with the recommended
-defaults: the obstacle count weights (decision 5), the start perturbation (decision 6) and camera
-mounting jitter (decision 8, off).
+Three of the design decisions (all settled 2026-11-30, section 10) are parameters here: the obstacle count
+weights (decision 5), the start perturbation (decision 6) and the cameras' mounting jitter (decision 8: on in
+the data, external +-1 cm / +-1 deg, wrist +-3 mm / +-1 deg; main test sets use nominal cameras).
 """
 from dataclasses import dataclass
 import math
@@ -36,9 +36,11 @@ class SamplingSettings:
     obstacle_count_weights: tuple = (1/3, 1/3, 1/3)     # decision 5: P(0), P(1), P(2) obstacles
     start_offset_m: float = .02                         # decision 6: +- per world axis
     start_yaw_deg: float = 10.                          # decision 6: +- about the vertical
-    camera_jitter: bool = False                         # decision 8
-    camera_offset_m: float = .01                        # used only with camera_jitter
-    camera_rotation_deg: float = 1.
+    camera_jitter: bool = True                          # decision 8: mounting errors in the data
+    external_offset_m: float = .01                      # external D455 placed on its stand: +- per camera axis
+    external_rotation_deg: float = 1.
+    wrist_offset_m: float = .003                        # wrist D455 screwed to the printed mount
+    wrist_rotation_deg: float = 1.
     anti_roll: bool = True
 
 
@@ -116,10 +118,10 @@ def sample_lab_scene(key, family, split, *, seed=LAB_SCENE_SEED, settings=Sampli
     if settings.camera_jitter:
         def triple(field, bound):
             return tuple(round(draw(f'{field}_{axis}', -bound, bound), 5) for axis in 'xyz')
-        jitter = CameraJitter(triple('external_offset_m', settings.camera_offset_m),
-                              triple('external_rotation_deg', settings.camera_rotation_deg),
-                              triple('wrist_offset_m', settings.camera_offset_m),
-                              triple('wrist_rotation_deg', settings.camera_rotation_deg))
+        jitter = CameraJitter(triple('external_offset_m', settings.external_offset_m),
+                              triple('external_rotation_deg', settings.external_rotation_deg),
+                              triple('wrist_offset_m', settings.wrist_offset_m),
+                              triple('wrist_rotation_deg', settings.wrist_rotation_deg))
     view = _View(layout, jitter)
 
     for attempt in range(MAX_ATTEMPTS):

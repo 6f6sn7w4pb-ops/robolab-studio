@@ -83,6 +83,26 @@ class GraspTeacherSimTests(unittest.TestCase):
                                                                 'width'})
         self.assertEqual(plan_grasp(engine, 'thick', PART_TABLE).candidate.part, 'thick')
 
+    def test_clearance_is_measured_and_not_only_penetration(self):
+        # In the A0-4b collection this grasp let the hand scrape the robot table's edge. The open hand stands
+        # about 11 mm from that edge; before the fix the check reported nothing (only penetration was seen).
+        from robolab.grasp_teacher import Checker, grasp_rotation
+        from robolab.lab_dataset import plan_cases
+        cases, _ = plan_cases('a0')
+        case = next(c for c in cases if c.case_id == 'stepped_bar-box_step-validation-2_thick')
+        engine = self.settled(case.scene)
+        checker = Checker(engine.model, engine.data, engine.robot, PART_TABLE.body)
+        checker.place((-.277913, .304821, .765387), grasp_rotation((-.970717, .240228, 0.)),
+                      engine.data.qpos[engine.robot.qadr].copy())
+        hand, table = engine.model.geom('gripper0_hand_collision').id, engine.model.geom('lab_robot_table_top').id
+        gaps = [c.dist for c in checker.data.contact[:checker.data.ncon] if {int(c.geom1), int(c.geom2)} == {hand, table}]
+        self.assertEqual(len(gaps), 1)
+        self.assertAlmostEqual(gaps[0], .011, delta=.002)
+        self.assertIn('arm_table', checker.problems())
+        with self.assertRaises(PlanningFailed) as failure:
+            plan_grasp(engine, 'thick', PART_TABLE)
+        self.assertIn('arm_table', failure.exception.rejected)
+
     def test_an_episode_with_a_correction_succeeds_and_repeats_byte_for_byte(self):
         case = Case('box_step-hard-0_thick', BASE, 'thick')
         policy = GraspTeacherPolicy(correction_share=1.)

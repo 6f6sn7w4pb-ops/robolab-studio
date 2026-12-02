@@ -86,7 +86,10 @@ class LabSamplingTests(unittest.TestCase):
                     gap = math.hypot(a.x_from_base_m-b.x_from_base_m, a.y_m-b.y_m)
                     self.assertGreater(gap, math.hypot(*a.half_size_m[:2])+math.hypot(*b.half_size_m[:2]))
                 self.assertTrue(all(abs(v) <= .02 for v in scene.start_offset_m) and abs(scene.start_yaw_deg) <= 10.)
-                self.assertEqual(scene.camera_jitter, CameraJitter())
+                jitter = scene.camera_jitter
+                self.assertTrue(all(abs(v) <= .01 for v in jitter.external_offset_m)
+                                and all(abs(v) <= .003 for v in jitter.wrist_offset_m)
+                                and all(abs(v) <= 1. for v in jitter.external_rotation_deg+jitter.wrist_rotation_deg))
 
     def test_obstacle_counts_follow_the_weights(self):
         counts = Counter(len(scene.obstacles) for scene in SCENES)
@@ -109,14 +112,19 @@ class LabSamplingTests(unittest.TestCase):
         self.assertLess(min(ys), -.30)
         self.assertGreater(max(ys), .30)
 
-    def test_camera_jitter_is_opt_in_and_bounded(self):
-        scene = sample_lab_scene('box_step/train/3', 'box_step', 'train',
-                                 settings=SamplingSettings(camera_jitter=True))
-        jitter = scene.camera_jitter
-        self.assertNotEqual(jitter, CameraJitter())
-        self.assertTrue(all(abs(v) <= .01 for v in jitter.external_offset_m+jitter.wrist_offset_m))
-        self.assertTrue(all(abs(v) <= 1. for v in jitter.external_rotation_deg+jitter.wrist_rotation_deg))
-        self.assertTrue(scene_report(scene)['target_in_view'])
+    def test_camera_jitter_is_on_by_default_per_camera_and_can_be_switched_off(self):
+        jitters = [scene.camera_jitter for scene in SCENES]
+        self.assertTrue(all(jitter != CameraJitter() for jitter in jitters))
+        largest = {name: max(abs(v) for jitter in jitters for v in getattr(jitter, name))
+                   for name in ('external_offset_m', 'external_rotation_deg', 'wrist_offset_m', 'wrist_rotation_deg')}
+        self.assertGreater(largest['external_offset_m'], .009)        # the draws use their whole range
+        self.assertLessEqual(largest['external_offset_m'], .01)
+        self.assertGreater(largest['wrist_offset_m'], .0027)
+        self.assertLessEqual(largest['wrist_offset_m'], .003)
+        self.assertLessEqual(max(largest['external_rotation_deg'], largest['wrist_rotation_deg']), 1.)
+        nominal = sample_lab_scene('box_step/train/3', 'box_step', 'train', settings=SamplingSettings(camera_jitter=False))
+        self.assertEqual(nominal.camera_jitter, CameraJitter())
+        self.assertTrue(scene_report(nominal)['target_in_view'] and scene_report(SCENES[3])['target_in_view'])
 
 
 if __name__ == '__main__':

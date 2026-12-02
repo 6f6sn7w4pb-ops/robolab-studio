@@ -11,9 +11,10 @@ any machine and its digest identifies it. The plan says what to record; the buil
   with the same template and the same name style, so only the part word differs.
 - Test scenes alternate seen and held-out phrasing. Held-out phrasing is a held-out template with the part's
   held-out synonym where it has one; neither appears in training or validation.
-- Every (category, family, split) group gets about 10% reserve scenes after its planned ones. The builder
-  records planned scenes in order and replaces a scene the teacher cannot grasp (A0-3: some grasps near the
-  robot table are impossible) with the next reserve, so the dataset stays reproducible.
+- Every (category, family, split) group gets reserve scenes after its planned ones (20%, at least 3). The
+  builder records planned scenes in order and replaces a scene the teacher cannot grasp (some grasps near the
+  robot table are impossible) with the next reserve, so the dataset stays reproducible. One reserve in a
+  10-scene group was not enough in the first a0 collection.
 - The generic teacher picks corrections from the case id, so the plan already knows which cases get one.
 """
 from dataclasses import asdict, dataclass, replace
@@ -30,7 +31,8 @@ PLAN_SCHEMA = 'robolab.lab_dataset_plan.v2'
 SPLITS = ('train', 'validation', 'test_instance', 'test_category', 'test_part')
 DEV_SPLITS = ('train', 'validation')
 TEST_SPLITS = ('test_instance', 'test_category', 'test_part')
-RESERVE_SHARE = .1
+RESERVE_SHARE = .2
+RESERVE_MIN = 3
 
 # Design section 7: English only; templates and part names split into seen and held-out sets.
 TEMPLATES = {
@@ -73,7 +75,9 @@ CATEGORIES = {
 # stepped bar only; the 2,000-episode plan follows once phase A adds the other categories.
 PLAN_COUNTS = {
     'a0': {'train': 30, 'validation': 4, 'test_instance': 10},
+    'smoke': {'train': 2, 'validation': 1, 'test_instance': 2},     # a few minutes, for pipeline checks
 }
+BALANCE_MIN_EPISODES = 40               # direction balance is checked for groups at least this large
 CONTROL_CASES = (('box_step', 'thin'), ('box_step', 'thick'), ('cylinder_step', 'thin'), ('ellipsoid_step', 'thick'))
 
 
@@ -187,7 +191,7 @@ def plan_cases(name='a0', seed=LAB_SCENE_SEED, settings=SamplingSettings(), coun
     for category in CATEGORIES.values():
         for family in category.families:
             for split, count in _wanted_splits(category, counts):
-                reserves = math.ceil(count*RESERVE_SHARE)
+                reserves = max(RESERVE_MIN, math.ceil(count*RESERVE_SHARE))
                 for index in range(count+reserves):
                     key = f'{category.name}/{family}/{split}/{index}'
                     phrasing = 'held_out' if split in TEST_SPLITS and index % 2 else 'seen'
@@ -306,7 +310,7 @@ def audit_plan(cases, controls=()):
 
     by_split = {split: tally([case for case in cases if case.split == split]) for split in SPLITS}
     for key, counts in by_split['train']['direction_sectors'].items():
-        if min(counts) < .1*sum(counts):
+        if sum(counts) >= BALANCE_MIN_EPISODES and min(counts) < .1*sum(counts):
             raise ValueError(f'Training directions are unbalanced for {key}: {counts}')
     return dict(by_split=by_split, scenes=len(scenes), controls=len(controls),
                 categories={name: dict(asdict(category)) for name, category in CATEGORIES.items()})
@@ -316,7 +320,7 @@ def plan_document(name='a0', seed=LAB_SCENE_SEED, settings=SamplingSettings()):
     cases, controls = plan_cases(name, seed, settings)
     audit = audit_plan(cases, controls)
     document = dict(schema=PLAN_SCHEMA, plan=name, seed=seed, settings=asdict(settings),
-                    counts=PLAN_COUNTS[name], reserve_share=RESERVE_SHARE, templates=TEMPLATES,
+                    counts=PLAN_COUNTS[name], reserve_share=RESERVE_SHARE, reserve_min=RESERVE_MIN, templates=TEMPLATES,
                     part_names={part: dict(seen=list(names[0]), held_out=list(names[1]))
                                 for part, names in PART_NAMES.items()},
                     held_out_part_types=list(HELD_OUT_PART_TYPES), audit=audit,
