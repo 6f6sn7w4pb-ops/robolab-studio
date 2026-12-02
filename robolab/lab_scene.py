@@ -10,6 +10,7 @@ x/y; the floor stays at z = 0. All lengths are metres.
 """
 from dataclasses import dataclass
 import math
+from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -336,7 +337,68 @@ class _LabSceneParts:
         robot.servo[:] = joints
 
 
-def install_lab_scene(scene, engine, place_target, xml_hook=None):
+HAND_COLLISION_GEOM = 'gripper0_hand_collision'
+HAND_MESH = 'gripper0_hand'
+HAND_PIECE_SPLIT_M = .075               # from the hand's centre along its long axis; the low ends lie beyond 80 mm
+
+
+def _stl_vertices(path):
+    """Unique vertices of a binary or ASCII STL file (file units)."""
+    raw = Path(path).read_bytes()
+    count = int(np.frombuffer(raw[80:84], '<u4')[0]) if len(raw) >= 84 else -1
+    if len(raw) == 84+50*count:
+        triangles = np.frombuffer(raw[84:], np.dtype([('normal', '<f4', 3), ('vertices', '<f4', (3, 3)),
+                                                      ('attribute', '<u2')]))
+        points = triangles['vertices'].reshape(-1, 3)
+    else:
+        points = np.array([line.split()[1:4] for line in raw.decode('ascii').splitlines()
+                           if line.strip().startswith('vertex')], float)
+    return np.unique(points.astype(float), axis=0)
+
+
+def split_hand_collision(root):
+    """Collide the Panda hand as three boxes (its two ends and its middle) instead of one convex hull.
+
+    The hand's underside is concave: between the fingers it is 91 mm above the grip site, and only its two
+    ends (beyond 80 mm along the closing axis) come down to 31 mm. MuJoCo collides a mesh as its convex hull,
+    which fills the middle down to 31 mm, and that solid block kept the fingers from reaching around anything
+    taller than about 2 cm (a cup's body). Each piece is the bounding box, in the mesh's own frame, of the
+    mesh's vertices in that piece, the pieces meeting end to end along the long axis; boxes keep the scene's
+    mesh count, which the engine's renderer relies on.
+    The original geom keeps its name but no longer collides; the hand's inertia is given explicitly.
+    """
+    asset = root.find('asset')
+    mesh = next(item for item in asset.iter('mesh') if item.get('name') == HAND_MESH)
+    if mesh.get('scale') not in (None, '1 1 1'):
+        raise ValueError('the hand mesh is scaled; splitting it is not supported')
+    vertices = _stl_vertices(mesh.get('file'))
+    axis = int(np.argmax(np.ptp(vertices, axis=0)))
+    centre = (vertices[:, axis].min()+vertices[:, axis].max())/2
+    offset = vertices[:, axis]-centre
+    pieces = (('left', offset < -HAND_PIECE_SPLIT_M), ('middle', np.abs(offset) <= HAND_PIECE_SPLIT_M),
+              ('right', offset > HAND_PIECE_SPLIT_M))
+    body = next(item for item in root.iter('body') if any(geom.get('name') == HAND_COLLISION_GEOM
+                                                         for geom in item.findall('geom')))
+    original = next(geom for geom in body.findall('geom') if geom.get('name') == HAND_COLLISION_GEOM)
+    if original.get('pos') not in (None, '0 0 0'):
+        raise ValueError('the hand collision geom is offset; splitting it is not supported')
+    quat = [float(v) for v in original.get('quat', '1 0 0 0').split()]
+    w, x, y, z = np.asarray(quat)/np.linalg.norm(quat)
+    rotation = np.array([[1-2*(y*y+z*z), 2*(x*y-z*w), 2*(x*z+y*w)], [2*(x*y+z*w), 1-2*(x*x+z*z), 2*(y*z-x*w)],
+                         [2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)]])
+    keep = {key: value for key, value in original.attrib.items() if key not in ('name', 'mesh', 'type', 'quat', 'pos')}
+    bounds = {'left': (offset.min(), -HAND_PIECE_SPLIT_M), 'middle': (-HAND_PIECE_SPLIT_M, HAND_PIECE_SPLIT_M),
+              'right': (HAND_PIECE_SPLIT_M, offset.max())}
+    for name, chosen in pieces:
+        low, high = vertices[chosen].min(axis=0), vertices[chosen].max(axis=0)
+        low[axis], high[axis] = centre+bounds[name][0], centre+bounds[name][1]     # the pieces meet end to end
+        ET.SubElement(body, 'geom', name=f'{HAND_COLLISION_GEOM}_{name}', type='box', pos=_fmt(rotation @ ((low+high)/2)),
+                      quat=_fmt(quat), size=_fmt((high-low)/2), **keep)
+    original.set('contype', '0')
+    original.set('conaffinity', '0')
+
+
+def install_lab_scene(scene, engine, place_target, xml_hook=None, hand_pieces=False):
     """Robot table and base height, target, obstacles, object table and cameras of a lab scene, then one rebuild.
 
     The P4 scene must be prepared (SteppedBar.install without a rebuild). `place_target(world, bodies, x, y, top)`
@@ -394,6 +456,9 @@ def install_lab_scene(scene, engine, place_target, xml_hook=None):
     centre, _, half = d455_body_box(position, xyaxes, forward)
     ET.SubElement(bodies[HAND_BODY], 'geom', name='lab_wrist_d455_body', type='box', group='1', contype='0',
                   conaffinity='0', rgba='.12 .12 .13 1', pos=_fmt(centre), xyaxes=_fmt(xyaxes), size=_fmt(half))
+
+    if hand_pieces:
+        split_hand_collision(root)
 
     if scene.rolled:
         contact = root.find('contact')
@@ -500,7 +565,7 @@ class LabObjectScene(_LabSceneParts):
             world.insert(index, body)                       # where the bar was, so the body order is unchanged
             return body
 
-        install_lab_scene(self, engine, place, xml_hook)
+        install_lab_scene(self, engine, place, xml_hook, hand_pieces=True)
 
 
 def scene_from_description(description):

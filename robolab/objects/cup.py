@@ -13,7 +13,8 @@ from dataclasses import dataclass
 import math
 from typing import ClassVar
 
-from .base import OBJECT_SEED, GeomSpec, LabObject, choose, draw, pitch_quat, register, yaw_quat
+from .base import (FINGERTIP_BELOW_SITE_M, OBJECT_SEED, PAD_ABOVE_SITE_M, PAD_BELOW_SITE_M, PAD_CENTRE_ABOVE_SITE_M,
+                   GeomSpec, GraspOption, LabObject, choose, draw, pitch_quat, register, yaw_quat)
 
 SEGMENTS = 24
 RIM_HEIGHT_M = .020
@@ -27,6 +28,44 @@ MUG_COLORS = {'white': (.95, .95, .96), 'cream': (.91, .84, .68), 'red': (.66, .
 # Opaque tints: rendered transparency looks very unlike the real glass on camera (design 3.4).
 TUMBLER_COLORS = {'smoke': (.45, .47, .50), 'amber': (.72, .48, .18), 'sea_green': (.36, .58, .52),
                   'sky': (.50, .66, .80), 'frost': (.80, .83, .86), 'rose': (.78, .52, .56)}
+
+
+TABLE_GAP_M = .004               # fingertips stay this high above the table (the checker wants 2 mm)
+PAD_MARGIN_M = .001              # pads stay this far inside the band of the part they hold
+RIM_OUTWARD_M = .010             # rim grasps: grip centre 1 cm outside the wall's centre line (design 3.5.1)
+# Rim grasps centre the pads 6 mm below the top: they reach 2 mm above the rim (touching nothing there) and keep
+# 6 mm from the body below, which a short descent near the robot (controller lag) reached with 2 mm (A2).
+RIM_PAD_CENTRE_BELOW_TOP_M = .006
+ANGLE_PREFERENCE = .05           # score added per step away from the first listed direction
+
+
+def _direction(degrees):
+    return (round(math.cos(math.radians(degrees)), 12), round(math.sin(math.radians(degrees)), 12), 0.)
+
+
+def body_options(radius, height, angles):
+    """Across the diameter, closing on two flat wall faces (multiples of 15 degrees). The pads stay below the
+    rim band and the fingertips above the table; the grasp sits in the middle of what is left."""
+    low = max(FINGERTIP_BELOW_SITE_M+TABLE_GAP_M, PAD_BELOW_SITE_M+PAD_MARGIN_M)
+    high = height-RIM_HEIGHT_M-PAD_ABOVE_SITE_M-PAD_MARGIN_M
+    if high < low:
+        return []
+    z = (low+high)/2
+    return [GraspOption('body', (0., 0., z), _direction(angle), 2*radius, ANGLE_PREFERENCE*index, 'body_00')
+            for index, angle in enumerate(angles)]
+
+
+def rim_options(radius, wall, height, angles):
+    """One finger inside, one outside: closing along the radius, the grip centre RIM_OUTWARD_M outside the wall,
+    the pads' centre RIM_PAD_CENTRE_BELOW_TOP_M below the top."""
+    z = height-RIM_PAD_CENTRE_BELOW_TOP_M-PAD_CENTRE_ABOVE_SITE_M
+    distance = radius-wall/2+RIM_OUTWARD_M
+    options = []
+    for index, angle in enumerate(angles):
+        x, y, _ = _direction(angle)
+        options.append(GraspOption('rim', (distance*x, distance*y, z), (x, y, 0.), wall, ANGLE_PREFERENCE*index,
+                                   f'rim_{int(round(angle/15)) % SEGMENTS:02d}'))
+    return options
 
 
 def cup_wall(outer_diameter, height, wall):
@@ -117,8 +156,40 @@ class Mug(LabObject):
                    density=round(draw(seed, key, 'density', 900., 1500.)),
                    color=choose(seed, key, 'color', tuple(MUG_COLORS)))
 
+    @property
+    def family(self):
+        return f'{self.handle_style}_handle'
+
     def handle_band(self):
         return handle_opening(self.height_m, self.handle_bar_m, self.handle_opening_m, self.handle_offset)
+
+    def handle_options(self):
+        """Pads centred on the handle, closing across it: first its outermost part (the D's outer bar, the ring's
+        outermost point), then its upper part (the D's top arm half way out, the ring 45 degrees up)."""
+        radius, bar, reach = self.outer_diameter_m/2, self.handle_bar_m, self.handle_reach_m
+        low, high = self.handle_band()
+        lift = PAD_CENTRE_ABOVE_SITE_M
+        if self.handle_style == 'd':
+            width = self.handle_width_m
+            return [GraspOption('handle', (radius+reach+bar/2, 0., (low+high)/2-lift), (0., 1., 0.), width, 0., 'handle_side'),
+                    GraspOption('handle', (radius+reach/2, 0., high+bar/2-lift), (0., 1., 0.), width, .1, 'handle_top')]
+        r = bar/2
+        start = radius-self.wall_m+r
+        across, up, centre = reach+r+radius-start, (high-low)/2+r, (low+high)/2
+        upper = math.radians(45.)
+        return [GraspOption('handle', (radius+reach+r, 0., centre-lift), (0., 1., 0.), bar, 0., f'handle_{RING_SEGMENTS//2}'),
+                GraspOption('handle', (start+across*math.cos(upper), 0., centre+up*math.sin(upper)-lift), (0., 1., 0.), bar,
+                            .1, f'handle_{int((upper/math.pi+.5)*RING_SEGMENTS)}')]
+
+    def grasp_options(self, part):
+        radius = self.outer_diameter_m/2
+        if part == 'body':                      # closing within 45 degrees of across the handle plane
+            return body_options(radius, self.height_m, (90., 75., 105., 60., 120., 45., 135.))
+        if part == 'rim':                       # opposite the handle
+            return rim_options(radius, self.wall_m, self.height_m, (180., 150., 210., 120., 240.))
+        if part == 'handle':
+            return self.handle_options()
+        return []
 
     def geoms(self):
         low, high = self.handle_band()
@@ -150,8 +221,18 @@ class Tumbler(LabObject):
                    wall_m=value('wall_m', .004, .005), density=round(draw(seed, key, 'density', 900., 1500.)),
                    color=choose(seed, key, 'color', tuple(TUMBLER_COLORS)))
 
+    family = 'straight'
+
     def geoms(self):
         return cup_wall(self.outer_diameter_m, self.height_m, self.wall_m)
+
+    def grasp_options(self, part):
+        angles = (0., 30., 60., 90., 120., 150.)
+        if part == 'body':
+            return body_options(self.outer_diameter_m/2, self.height_m, angles)
+        if part == 'rim':
+            return rim_options(self.outer_diameter_m/2, self.wall_m, self.height_m, angles+tuple(a+180. for a in angles))
+        return []
 
     def rgba(self):
         return (*TUMBLER_COLORS[self.color], 1.)

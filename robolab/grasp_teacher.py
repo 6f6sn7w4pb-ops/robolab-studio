@@ -256,8 +256,15 @@ class Checker:
     MuJoCo reports a contact for a pair closer than the larger of the two geoms' margins. Every robot geom gets
     the largest clearance as its margin and each reported distance is judged against its pair's clearance.
     The copy disables the midphase: its bounding-volume tree is built at compile time with the original zero
-    margins, and with it a pair that is near but not touching is never reported (only penetration is)."""
-    def __init__(self, model, data, robot, target_body):
+    margins, and with it a pair that is near but not touching is never reported (only penetration is).
+
+    `exact` (the parametric objects of phase A): the reported distance is not used. MuJoCo 2.3.7 computes a
+    mesh's distance to a box by penetrating the margin-inflated shapes (MPR), and for a thin, tall box (a cup
+    wall) it was off by up to 20 mm, reporting a 5 mm gap as a 13 mm overlap. Whether the inflated shapes
+    intersect is exact, so with `exact` the robot geoms' margin is set to each clearance in turn and a pair
+    reported at margin c is closer than c. The stepped bar keeps the distance rule, so the a0 plans stay the
+    same."""
+    def __init__(self, model, data, robot, target_body, exact=False):
         import mujoco
 
         from .p3_contact import geoms_below
@@ -279,6 +286,7 @@ class Checker:
         for geom in self.robot_geoms:
             self.model.geom_margin[geom] = max(CLEARANCE_M.values())
         self.model.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_MIDPHASE)
+        self.exact = exact
         self.data = mujoco.MjData(self.model)
         self.data.qpos[:] = data.qpos
         opening = np.where(robot.gl[:, 1] > 0, robot.gl[:, 1], robot.gl[:, 0])
@@ -310,6 +318,18 @@ class Checker:
     def problems(self):
         """Robot parts closer than their clearance to anything that is not the robot."""
         found = set()
+        if self.exact:
+            for clearance in sorted(set(CLEARANCE_M.values())):
+                for geom in self.robot_geoms:
+                    self.model.geom_margin[geom] = clearance
+                self.mujoco.mj_collision(self.model, self.data)
+                for index in range(self.data.ncon):
+                    kind = self.classify(self.data.contact[index])
+                    if kind is not None and CLEARANCE_M[kind] >= clearance:
+                        found.add(f'{kind[0]}_{kind[1]}')
+            for geom in self.robot_geoms:
+                self.model.geom_margin[geom] = max(CLEARANCE_M.values())
+            return found
         for index in range(self.data.ncon):
             contact = self.data.contact[index]
             kind = self.classify(contact)
@@ -359,34 +379,69 @@ def _type_name(model, geom):
     return mujoco.mjtGeom(int(model.geom_type[geom])).name.removeprefix('mjGEOM_').lower()
 
 
+def object_candidates(target, parts, part_type, model, data, current_rotation):
+    """Candidates from a parametric object's grasp options (robolab.objects), both turns of the gripper,
+    and the widths that were too large."""
+    body = model.body(parts.body).id
+    origin, rotation = data.xpos[body].copy(), data.xmat[body].reshape(3, 3).copy()
+    result, too_wide = [], []
+    for part in parts.parts:
+        if not part.graspable or part.part_type != part_type:
+            continue
+        for option in target.grasp_options(part.name):
+            if option.width_m > MAX_PART_WIDTH_M:
+                too_wide.append(option.width_m)
+                continue
+            position = origin+rotation @ np.asarray(option.position, float)
+            closing = rotation @ np.asarray(option.closing, float)
+            closing = _unit(closing[:2].tolist()+[0.])
+            for sign in (1., -1.):
+                turn = rotation_angle(current_rotation, grasp_rotation(sign*closing))
+                result.append(Candidate(part.name, f'{parts.body}_{option.geom}',
+                                        tuple(round(float(v), 6) for v in position),
+                                        tuple(round(float(v), 6) for v in sign*closing), round(option.width_m, 6),
+                                        option.preference, turn))
+    return result, too_wide
+
+
 def plan_grasp(engine, part_type, parts, *, key='', correction_share=CORRECTION_SHARE, seed=TEACHER_SEED,
-               max_ticks=MAX_TICKS):
-    """Choose and time a grasp of `part_type` from the current (settled) state. Raises PlanningFailed."""
+               max_ticks=MAX_TICKS, target=None):
+    """Choose and time a grasp of `part_type` from the current (settled) state. Raises PlanningFailed.
+
+    `target` is the scene's parametric object (robolab.objects), if any: its grasp options are the candidates,
+    the clearances are checked exactly and the grasp height is not raised (the options keep the pads inside
+    the part). Without it (the stepped bar) the candidates come from the shapes of the part's geoms."""
     model, data, robot = engine.model, engine.data, engine.robot
     current_position = data.site_xpos[robot.site].copy()
     current_rotation = data.site_xmat[robot.site].reshape(3, 3).copy()
     candidates, rejected = [], {}
-    for part in parts.parts:
-        if not part.graspable or part.part_type != part_type:
-            continue
-        for name in part.geoms:
-            geom = model.geom(name).id
-            found, too_wide = geom_candidates(part.name, name, _type_name(model, geom), model.geom_size[geom],
-                                              data.geom_xpos[geom], data.geom_xmat[geom].reshape(3, 3),
-                                              current_rotation)
-            candidates += found
-            if too_wide:
-                rejected['width'] = rejected.get('width', 0)+len(too_wide)
+    if target is not None:
+        candidates, too_wide = object_candidates(target, parts, part_type, model, data, current_rotation)
+        if too_wide:
+            rejected['width'] = len(too_wide)
+    else:
+        for part in parts.parts:
+            if not part.graspable or part.part_type != part_type:
+                continue
+            for name in part.geoms:
+                geom = model.geom(name).id
+                found, too_wide = geom_candidates(part.name, name, _type_name(model, geom), model.geom_size[geom],
+                                                  data.geom_xpos[geom], data.geom_xmat[geom].reshape(3, 3),
+                                                  current_rotation)
+                candidates += found
+                if too_wide:
+                    rejected['width'] = rejected.get('width', 0)+len(too_wide)
     if not candidates:
         raise PlanningFailed(f'no candidate grasp for {part_type}', rejected or {'shape': 1}, 0)
 
-    checker = Checker(model, data, robot, parts.body)
+    checker = Checker(model, data, robot, parts.body, exact=target is not None)
     obstacles = sorted(checker.dynamic_geoms-checker.target_geoms-checker.robot_geoms)
     safe_z = scene_top(model, data, checker.target_geoms | set(obstacles))+SAFE_ABOVE_TALLEST_M
     seed_joints = data.qpos[robot.qadr].copy()
     feasible = []
+    raises = (0.,) if target is not None else np.arange(0., MAX_RAISE_M+1e-9, RAISE_STEP_M)
     for index, candidate in enumerate(sorted(candidates, key=lambda c: (abs(c.offset), c.turn_rad))):
-        for raise_m in np.arange(0., MAX_RAISE_M+1e-9, RAISE_STEP_M):
+        for raise_m in raises:
             lifted = tuple(round(float(v), 6) for v in np.asarray(candidate.position)+[0., 0., raise_m])
             trial = Candidate(candidate.part, candidate.geom, lifted, candidate.closing, candidate.width_m,
                               candidate.offset, candidate.turn_rad)
@@ -584,7 +639,8 @@ class GraspTeacherPolicy:
             yield None, None, True
         try:
             self.plan = plan_grasp(engine, context.case.part, context.parts, key=context.case.case_id,
-                                   correction_share=self.correction_share, seed=self.seed, max_ticks=self.max_ticks)
+                                   correction_share=self.correction_share, seed=self.seed, max_ticks=self.max_ticks,
+                                   target=getattr(context.case.scene, 'target', None))
         except PlanningFailed as error:
             self.failure = dict(message=str(error), rejected=error.rejected, candidates_checked=error.checked)
             return

@@ -170,6 +170,94 @@ def sample_lab_scene(key, family, split, *, seed=LAB_SCENE_SEED, settings=Sampli
                     settings.anti_roll, held_out_phrasing, layout)
 
 
+OBJECT_KEEP_OUT_M = .05                # obstacle bounding circles stay this far from a parametric object's footprint
+
+
+def object_corners(target, x, y, yaw_deg):
+    """World corners (8 x 3, z from 0 = table top) of a parametric object's bounding box turned by yaw."""
+    low, high = target.bounds()
+    c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    return np.array([(x+c*fx-s*fy, y+s*fx+c*fy, z) for z in (0., high[2]) for fx in (low[0], high[0])
+                     for fy in (low[1], high[1])])
+
+
+def object_keep_out_clearance(target, target_xy, yaw_deg, obstacle_xy, obstacle_half):
+    """Gap from an obstacle's bounding circle to the object's footprint rectangle (object frame)."""
+    low, high = target.bounds()
+    c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    dx, dy = obstacle_xy[0]-target_xy[0], obstacle_xy[1]-target_xy[1]
+    local_x, local_y = c*dx+s*dy, -s*dx+c*dy
+    gap_x = max(low[0]-local_x, 0., local_x-high[0])
+    gap_y = max(low[1]-local_y, 0., local_y-high[1])
+    return math.hypot(gap_x, gap_y)-math.hypot(obstacle_half[0], obstacle_half[1])
+
+
+def sample_object_scene(key, category, split, *, seed=LAB_SCENE_SEED, settings=SamplingSettings(), target=None,
+                        held_out_phrasing=False, layout=LabLayout()):
+    """One lab scene with a parametric object (robolab.objects), drawn like sample_lab_scene: placement range,
+    on the table and in the picture, 0-2 obstacles, start offset and turn, camera mounting errors. Obstacles keep
+    OBJECT_KEEP_OUT_M from the object's footprint. Raises ValueError if no valid placement is found."""
+    from .lab_scene import LabObjectScene
+    from .objects import CATEGORY_CLASSES
+
+    def draw(field, low, high, attempt=0):
+        return uniform(seed, key, field, low, high, attempt)
+
+    target = target or CATEGORY_CLASSES[category].sample(key, seed)
+    jitter = CameraJitter()
+    if settings.camera_jitter:
+        def triple(field, bound):
+            return tuple(round(draw(f'{field}_{axis}', -bound, bound), 5) for axis in 'xyz')
+        jitter = CameraJitter(triple('external_offset_m', settings.external_offset_m),
+                              triple('external_rotation_deg', settings.external_rotation_deg),
+                              triple('wrist_offset_m', settings.wrist_offset_m),
+                              triple('wrist_rotation_deg', settings.wrist_rotation_deg))
+    view = _View(layout, jitter)
+    for attempt in range(MAX_ATTEMPTS):
+        x = round(draw('x_from_base_m', *TARGET_X_FROM_BASE_M, attempt), 4)
+        y = round(draw('y_m', *TARGET_Y_M, attempt), 4)
+        yaw = round(draw('yaw_deg', 0., 360., attempt), 1)
+        if math.hypot(TARGET_X_FROM_BASE_M[1]-x, TARGET_Y_M[1]-abs(y)) < FAR_CORNER_CUT_M:
+            continue
+        corners = object_corners(target, LAB_BASE_XY[0]+x, LAB_BASE_XY[1]+y, yaw)
+        if _on_table(corners, layout) and view.contains(_lift(corners, layout)):
+            break
+    else:
+        raise ValueError('no valid target placement for '+key)
+
+    weights = np.cumsum(settings.obstacle_count_weights)
+    if not math.isclose(weights[-1], 1., abs_tol=1e-9) or len(weights) != 3:
+        raise ValueError('obstacle count weights must be three probabilities summing to 1')
+    count = int(np.searchsorted(weights, draw('obstacle_count', 0., 1.), side='right'))
+    obstacles = []
+    for index in range(min(count, 2)):
+        half = tuple(round(draw(f'obstacle{index}_half_{axis}_m', *limits), 4)
+                     for axis, limits in zip('xyz', OBSTACLE_HALF_SIZE_M))
+        radius = math.hypot(half[0], half[1])
+        for attempt in range(MAX_ATTEMPTS):
+            distance = draw(f'obstacle{index}_distance_m', *OBSTACLE_DISTANCE_M, attempt)
+            bearing = math.radians(draw(f'obstacle{index}_bearing_deg', 0., 360., attempt))
+            position = (round(x+distance*math.cos(bearing), 4), round(y+distance*math.sin(bearing), 4))
+            turn = round(draw(f'obstacle{index}_yaw_deg', 0., 360., attempt), 1)
+            if object_keep_out_clearance(target, (x, y), yaw, position, half) < OBJECT_KEEP_OUT_M:
+                continue
+            if any(math.hypot(position[0]-other.x_from_base_m, position[1]-other.y_m)
+                   < radius+math.hypot(*other.half_size_m[:2])+OBSTACLE_GAP_M for other in obstacles):
+                continue
+            box = _corners(LAB_BASE_XY[0]+position[0], LAB_BASE_XY[1]+position[1], turn, half[0], half[1], 2*half[2])
+            if _on_table(box, layout) and view.contains(_lift(box, layout)):
+                obstacles.append(LabObstacle(position[0], position[1], turn, half))
+                break
+        else:
+            raise ValueError(f'no valid placement for obstacle {index} of {key}')
+
+    offset = tuple(round(draw(f'start_d{axis}_m', -settings.start_offset_m, settings.start_offset_m), 4)
+                   for axis in 'xyz')
+    start_yaw = round(draw('start_yaw_deg', -settings.start_yaw_deg, settings.start_yaw_deg), 2)
+    return LabObjectScene(key, category, target.family, split, target, x, y, yaw, tuple(obstacles), offset, start_yaw,
+                          jitter, held_out_phrasing, layout)
+
+
 def scene_report(scene):
     """Placement facts a sampled scene must satisfy (used by tests and audits)."""
     half_along, half_width, height = bar_extent(scene.bar, scene.family)

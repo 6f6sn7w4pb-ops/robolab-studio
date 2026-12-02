@@ -7,10 +7,31 @@ try:
 except ImportError as error:        # lightweight environments without the simulator
     raise unittest.SkipTest('needs the simulation backend') from error
 
-from robolab.lab_scene import LabObjectScene, LabObstacle, scene_from_description
+from dataclasses import dataclass
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+from robolab.grasp_teacher import Checker, GraspTeacherPolicy, grasp_rotation
+from robolab.lab_dataset import plan_cases
+from robolab.lab_scene import HAND_COLLISION_GEOM, LabObjectScene, LabObstacle, scene_from_description
 from robolab.objects import OBJECT_BODY, Mug, Tumbler
 from robolab.objects.rest import rest_check
+from robolab.p5_eval import run_eval_episode
 from robolab.p5_variation import load_eval_scene
+
+
+@dataclass(frozen=True)
+class ObjectCase:
+    case_id: str
+    scene: object
+    part: str
+    instruction_en: str = 'Grasp the body of the cup and lift it.'
+    split: str = 'check'
+
+    def describe(self):
+        return dict(case_id=self.case_id, split=self.split, part=self.part)
 
 
 class ObjectSceneSimTests(unittest.TestCase):
@@ -50,6 +71,38 @@ class ObjectSceneSimTests(unittest.TestCase):
         load_eval_scene(self.engine, again)
         self.assertEqual(self.engine.base_xml, first)
         self.assertEqual(len(scene.obstacle_bodies), 1)
+
+    def test_the_hand_collides_as_three_boxes_in_object_scenes_only(self):
+        bar_scene = next(case.scene for case in plan_cases('smoke')[0])
+        load_eval_scene(self.engine, bar_scene)
+        model = self.engine.model
+        self.assertTrue(model.geom_contype[model.geom(HAND_COLLISION_GEOM).id])
+        self.assertEqual([model.geom(i).name for i in range(model.ngeom)
+                          if model.geom(i).name.startswith(HAND_COLLISION_GEOM+'_')], [])
+        load_eval_scene(self.engine, LabObjectScene('mug/hand', 'mug', 'sim', 'check', Mug(), .6, -.2, 0.))
+        model, data, robot = self.engine.model, self.engine.data, self.engine.robot
+        self.assertEqual(int(model.geom_contype[model.geom(HAND_COLLISION_GEOM).id]), 0)
+        checker = Checker(model, data, robot, OBJECT_BODY)
+        site = np.array([-.1, 0., 1.05])
+        checker.place(site, grasp_rotation((1., 0., 0.)), data.qpos[robot.qadr].copy())
+        lowest = {}
+        for name in ('left', 'middle', 'right'):
+            geom = checker.model.geom(f'{HAND_COLLISION_GEOM}_{name}').id
+            self.assertTrue(checker.model.geom_contype[geom])
+            half = np.abs(checker.data.geom_xmat[geom].reshape(3, 3)) @ checker.model.geom_size[geom]
+            lowest[name] = checker.data.geom_xpos[geom][2]-half[2]-site[2]
+        self.assertGreater(lowest['middle'], .085)                 # between the fingers the hand is high up
+        self.assertLess(max(lowest['left'], lowest['right']), .035)
+
+    def test_the_teacher_lifts_the_tallest_tumbler_by_its_body(self):
+        target = Tumbler(outer_diameter_m=.07, height_m=.12)
+        scene = LabObjectScene('tumbler/tall', 'tumbler', 'straight', 'check', target, .52, .1, 20.)
+        with tempfile.TemporaryDirectory() as folder:
+            result = run_eval_episode(self.engine, ObjectCase('tumbler-tall', scene, 'body'), GraspTeacherPolicy(),
+                                      Path(folder)/'episode', keyframe_every=0, parts=scene.part_table)
+        self.assertTrue(result['metrics']['success'], result['metrics']['failure_reasons'])
+        self.assertEqual(result['metrics']['arm_environment_ticks'], 0)
+        self.assertEqual(result['policy']['plan']['candidate']['part'], 'body')
 
 
 if __name__ == '__main__':
