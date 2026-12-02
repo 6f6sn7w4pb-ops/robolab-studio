@@ -165,15 +165,15 @@ def load_eval_scene(engine, scene, *, anti_roll=False, appearance=()):
     ``anti_roll`` flag is for the first datasets' floor scenes. Appearance variation is not defined
     for lab scenes yet.
     """
-    from .lab_scene import LabScene
+    from .lab_scene import LabObjectScene, LabScene
     from .p4_osc import SyntheticOsc
 
     engine.load_task(seed=0, init_index=0)
-    if isinstance(scene, LabScene):
+    if isinstance(scene, (LabScene, LabObjectScene)):
         if appearance:
             raise ValueError('appearance variation is not available for lab scenes yet')
         scene.install(engine)
-        return SyntheticOsc(engine), dict(anti_roll=scene.rolled, appearance={})
+        return SyntheticOsc(engine, scene.part_table.body), dict(anti_roll=scene.rolled, appearance={})
     rolled = anti_roll and anti_roll_applies(scene)
     scene.install(engine, xml_hook=anti_roll_xml if rolled else None)
     params = appearance_params(scene.scene_id, appearance) if appearance else {}

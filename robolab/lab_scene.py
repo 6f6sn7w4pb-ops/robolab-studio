@@ -295,28 +295,8 @@ def solve_pose_ik(model, data, robot, position, rotation, *, iterations=200):
     raise ValueError('start pose is not reachable within the IK tolerance')
 
 
-@dataclass(frozen=True)
-class LabScene:
-    """A planned lab scene. Positions are relative to the robot base (x forward, y left), metres."""
-    scene_id: str
-    family: str
-    split: str
-    bar: SteppedBar
-    x_from_base_m: float
-    y_m: float
-    yaw_deg: float
-    obstacles: tuple = ()
-    start_offset_m: tuple = (0., 0., 0.)     # end-effector offset from the nominal start pose (world axes)
-    start_yaw_deg: float = 0.                # end-effector turn about the world vertical
-    camera_jitter: CameraJitter = CameraJitter()
-    anti_roll: bool = True                   # rolling-resistant table contacts for the cylinder family
-    held_out_phrasing: bool = False
-    layout: LabLayout = LabLayout()
-
-    @property
-    def part_table(self):
-        from .p4_parts import PART_TABLE
-        return PART_TABLE
+class _LabSceneParts:
+    """What every lab scene shares: obstacles, the target's position and the start pose."""
 
     @property
     def obstacle_bodies(self):
@@ -330,90 +310,8 @@ class LabScene:
     def obstacle_geoms(self):
         return tuple(name+'_box' for name in self.obstacle_bodies)
 
-    @property
-    def rolled(self):
-        from .p5_variation import ANTI_ROLL_FAMILIES
-        return self.anti_roll and self.family in ANTI_ROLL_FAMILIES
-
     def target_world_xy(self, base_xy=LAB_BASE_XY):
         return base_xy[0]+self.x_from_base_m, base_xy[1]+self.y_m
-
-    def install(self, engine, xml_hook=None):
-        """Build the scene into a freshly loaded P4 engine (engine.load_task first) with one rebuild."""
-        from .images import PROFILE_D455
-        from .p4_parts import DISTRACTOR
-        from .p4_pilot_scene import shape_family
-        from .p5_variation import ANTI_ROLL_PAIR
-
-        layout = self.layout
-        self.bar.install(engine, rebuild=False)
-        root = ET.fromstring(engine.base_xml)
-        world = root.find('worldbody')
-        bodies = {body.get('name'): body for body in root.iter('body')}
-        base = bodies[ROBOT_BASE]
-        base_x, base_y, base_z = map(float, base.get('pos').split())
-        if (base_x, base_y, base_z) != (LAB_BASE_XY[0], LAB_BASE_XY[1], 0.):
-            raise ValueError('lab scenes need the P4 Panda base at the LIBERO position')
-        base.set('pos', _fmt((base_x, base_y, layout.robot_table_height)))
-        top = layout.object_table_height
-
-        target = bodies[TARGET]
-        x, y = self.target_world_xy()
-        half_yaw = math.radians(self.yaw_deg)/2
-        target.set('pos', _fmt((x, y, top+DROP_CLEARANCE_M)))
-        target.set('quat', _fmt((math.cos(half_yaw), 0., 0., math.sin(half_yaw))))
-        shape_family(target, self.family)
-
-        world.remove(bodies[DISTRACTOR])
-        for name, obstacle in zip(self.obstacle_bodies, self.obstacles):
-            half = obstacle.half_size_m
-            half_yaw = math.radians(obstacle.yaw_deg)/2
-            body = ET.SubElement(world, 'body', name=name, pos=_fmt((base_x+obstacle.x_from_base_m, base_y+obstacle.y_m,
-                                                                     top+half[2]+DROP_CLEARANCE_M)),
-                                 quat=_fmt((math.cos(half_yaw), 0., 0., math.sin(half_yaw))))
-            ET.SubElement(body, 'freejoint', name=name+'_joint')
-            ET.SubElement(body, 'geom', name=name+'_box', type='box', group='1', size=_fmt(half), **OBSTACLE_STYLE)
-
-        front = layout.front_edge_x(base_x)
-        y_shift = layout.base_to_short_edge-layout.robot_table_length/2
-        _table(world, 'lab_robot_table', front-layout.robot_table_width, front,
-               base_y-layout.robot_table_length/2-y_shift, base_y+layout.robot_table_length/2-y_shift,
-               layout.robot_table_height, layout, collide=True)
-        near, far = layout.object_table_x(base_x)
-        table = ET.SubElement(world, 'body', name=OBJECT_TABLE_BODY)
-        _table(table, OBJECT_TABLE_BODY, near, far, base_y-layout.object_table_length/2,
-               base_y+layout.object_table_length/2, top, layout, collide=False)
-        # The table collides as a plane (a half-space at the top's height, hidden in group 3). Against a
-        # box top MuJoCo gives a lying cylinder one contact point and the cylinder bar rocks and rolls;
-        # a plane gives the line contact the floor scenes had. Nothing in the workspace reaches below it.
-        ET.SubElement(table, 'geom', name=OBJECT_TABLE_SURFACE, type='plane', group='3', rgba='0 0 0 0',
-                      pos=_fmt(((near+far)/2, base_y, top)),
-                      size=_fmt(((far-near)/2, layout.object_table_length/2, .01)))
-
-        cameras = {camera.get('name'): camera for camera in root.iter('camera')}
-        position, xyaxes, _ = external_camera_pose(layout, (base_x, base_y), self.camera_jitter)
-        self._place_camera(cameras[EXTERNAL_CAMERA_NAME], position, xyaxes, D455_UNITS['external']['fovy_deg'])
-        position, xyaxes, forward = wrist_camera_pose_in_hand(self.camera_jitter)
-        self._place_camera(cameras[WRIST_CAMERA_NAME], position, xyaxes, D455_UNITS['wrist']['fovy_deg'])
-        centre, _, half = d455_body_box(position, xyaxes, forward)
-        ET.SubElement(bodies[HAND_BODY], 'geom', name='lab_wrist_d455_body', type='box', group='1', contype='0',
-                      conaffinity='0', rgba='.12 .12 .13 1', pos=_fmt(centre), xyaxes=_fmt(xyaxes), size=_fmt(half))
-
-        if self.rolled:
-            contact = root.find('contact')
-            if contact is None:
-                contact = ET.SubElement(root, 'contact')
-            ET.SubElement(contact, 'exclude', body1=TARGET, body2=OBJECT_TABLE_BODY)
-            for geom in target.findall('geom'):
-                ET.SubElement(contact, 'pair', geom1=geom.get('name'), geom2=OBJECT_TABLE_SURFACE, **ANTI_ROLL_PAIR)
-
-        engine.base_xml = ET.tostring(root, encoding='unicode')
-        if xml_hook is not None:
-            engine.base_xml = xml_hook(self, engine.base_xml)
-        engine._rebuild()
-        self._start_pose(engine)
-        engine.image_profile = PROFILE_D455
-        engine._set_checkpoint()
 
     @staticmethod
     def _place_camera(camera, position, xyaxes, fovy_deg):
@@ -438,9 +336,186 @@ class LabScene:
         robot.servo[:] = joints
 
 
+def install_lab_scene(scene, engine, place_target, xml_hook=None):
+    """Robot table and base height, target, obstacles, object table and cameras of a lab scene, then one rebuild.
+
+    The P4 scene must be prepared (SteppedBar.install without a rebuild). `place_target(world, bodies, x, y, top)`
+    puts the target body at the world position (x, y) on the table top `top` and returns it.
+    """
+    from .images import PROFILE_D455
+    from .p4_parts import DISTRACTOR
+    from .p5_variation import ANTI_ROLL_PAIR
+
+    layout = scene.layout
+    root = ET.fromstring(engine.base_xml)
+    world = root.find('worldbody')
+    bodies = {body.get('name'): body for body in root.iter('body')}
+    base = bodies[ROBOT_BASE]
+    base_x, base_y, base_z = map(float, base.get('pos').split())
+    if (base_x, base_y, base_z) != (LAB_BASE_XY[0], LAB_BASE_XY[1], 0.):
+        raise ValueError('lab scenes need the P4 Panda base at the LIBERO position')
+    base.set('pos', _fmt((base_x, base_y, layout.robot_table_height)))
+    top = layout.object_table_height
+
+    x, y = scene.target_world_xy()
+    target = place_target(world, bodies, x, y, top)
+
+    world.remove(bodies[DISTRACTOR])
+    for name, obstacle in zip(scene.obstacle_bodies, scene.obstacles):
+        half = obstacle.half_size_m
+        half_yaw = math.radians(obstacle.yaw_deg)/2
+        body = ET.SubElement(world, 'body', name=name, pos=_fmt((base_x+obstacle.x_from_base_m, base_y+obstacle.y_m,
+                                                                 top+half[2]+DROP_CLEARANCE_M)),
+                             quat=_fmt((math.cos(half_yaw), 0., 0., math.sin(half_yaw))))
+        ET.SubElement(body, 'freejoint', name=name+'_joint')
+        ET.SubElement(body, 'geom', name=name+'_box', type='box', group='1', size=_fmt(half), **OBSTACLE_STYLE)
+
+    front = layout.front_edge_x(base_x)
+    y_shift = layout.base_to_short_edge-layout.robot_table_length/2
+    _table(world, 'lab_robot_table', front-layout.robot_table_width, front,
+           base_y-layout.robot_table_length/2-y_shift, base_y+layout.robot_table_length/2-y_shift,
+           layout.robot_table_height, layout, collide=True)
+    near, far = layout.object_table_x(base_x)
+    table = ET.SubElement(world, 'body', name=OBJECT_TABLE_BODY)
+    _table(table, OBJECT_TABLE_BODY, near, far, base_y-layout.object_table_length/2,
+           base_y+layout.object_table_length/2, top, layout, collide=False)
+    # The table collides as a plane (a half-space at the top's height, hidden in group 3). Against a
+    # box top MuJoCo gives a lying cylinder one contact point and the cylinder bar rocks and rolls;
+    # a plane gives the line contact the floor scenes had. Nothing in the workspace reaches below it.
+    ET.SubElement(table, 'geom', name=OBJECT_TABLE_SURFACE, type='plane', group='3', rgba='0 0 0 0',
+                  pos=_fmt(((near+far)/2, base_y, top)),
+                  size=_fmt(((far-near)/2, layout.object_table_length/2, .01)))
+
+    cameras = {camera.get('name'): camera for camera in root.iter('camera')}
+    position, xyaxes, _ = external_camera_pose(layout, (base_x, base_y), scene.camera_jitter)
+    scene._place_camera(cameras[EXTERNAL_CAMERA_NAME], position, xyaxes, D455_UNITS['external']['fovy_deg'])
+    position, xyaxes, forward = wrist_camera_pose_in_hand(scene.camera_jitter)
+    scene._place_camera(cameras[WRIST_CAMERA_NAME], position, xyaxes, D455_UNITS['wrist']['fovy_deg'])
+    centre, _, half = d455_body_box(position, xyaxes, forward)
+    ET.SubElement(bodies[HAND_BODY], 'geom', name='lab_wrist_d455_body', type='box', group='1', contype='0',
+                  conaffinity='0', rgba='.12 .12 .13 1', pos=_fmt(centre), xyaxes=_fmt(xyaxes), size=_fmt(half))
+
+    if scene.rolled:
+        contact = root.find('contact')
+        if contact is None:
+            contact = ET.SubElement(root, 'contact')
+        ET.SubElement(contact, 'exclude', body1=target.get('name'), body2=OBJECT_TABLE_BODY)
+        for geom in target.findall('geom'):
+            ET.SubElement(contact, 'pair', geom1=geom.get('name'), geom2=OBJECT_TABLE_SURFACE, **ANTI_ROLL_PAIR)
+
+    engine.base_xml = ET.tostring(root, encoding='unicode')
+    if xml_hook is not None:
+        engine.base_xml = xml_hook(scene, engine.base_xml)
+    engine._rebuild()
+    scene._start_pose(engine)
+    engine.image_profile = PROFILE_D455
+    engine._set_checkpoint()
+
+
+@dataclass(frozen=True)
+class LabScene(_LabSceneParts):
+    """A planned lab scene with the stepped bar. Positions are relative to the robot base (x forward, y left),
+    metres."""
+    scene_id: str
+    family: str
+    split: str
+    bar: SteppedBar
+    x_from_base_m: float
+    y_m: float
+    yaw_deg: float
+    obstacles: tuple = ()
+    start_offset_m: tuple = (0., 0., 0.)     # end-effector offset from the nominal start pose (world axes)
+    start_yaw_deg: float = 0.                # end-effector turn about the world vertical
+    camera_jitter: CameraJitter = CameraJitter()
+    anti_roll: bool = True                   # rolling-resistant table contacts for the cylinder family
+    held_out_phrasing: bool = False
+    layout: LabLayout = LabLayout()
+
+    @property
+    def part_table(self):
+        from .p4_parts import PART_TABLE
+        return PART_TABLE
+
+    @property
+    def rolled(self):
+        from .p5_variation import ANTI_ROLL_FAMILIES
+        return self.anti_roll and self.family in ANTI_ROLL_FAMILIES
+
+    def install(self, engine, xml_hook=None):
+        """Build the scene into a freshly loaded P4 engine (engine.load_task first) with one rebuild."""
+        from .p4_pilot_scene import shape_family
+
+        self.bar.install(engine, rebuild=False)
+
+        def place(world, bodies, x, y, top):
+            target = bodies[TARGET]
+            half_yaw = math.radians(self.yaw_deg)/2
+            target.set('pos', _fmt((x, y, top+DROP_CLEARANCE_M)))
+            target.set('quat', _fmt((math.cos(half_yaw), 0., 0., math.sin(half_yaw))))
+            shape_family(target, self.family)
+            return target
+
+        install_lab_scene(self, engine, place, xml_hook)
+
+
+@dataclass(frozen=True)
+class LabObjectScene(_LabSceneParts):
+    """A planned lab scene with a parametric object (robolab.objects) as the target, in the same layout as
+    LabScene. `family` is the category's shape family; `target` the object instance."""
+    scene_id: str
+    category: str
+    family: str
+    split: str
+    target: object
+    x_from_base_m: float
+    y_m: float
+    yaw_deg: float
+    obstacles: tuple = ()
+    start_offset_m: tuple = (0., 0., 0.)
+    start_yaw_deg: float = 0.
+    camera_jitter: CameraJitter = CameraJitter()
+    held_out_phrasing: bool = False
+    layout: LabLayout = LabLayout()
+
+    rolled = False                           # objects that lie on the table are made not to roll (design 3.2)
+
+    @property
+    def part_table(self):
+        from .objects import OBJECT_BODY
+        return self.target.part_table(OBJECT_BODY)
+
+    def install(self, engine, xml_hook=None):
+        """Build the scene into a freshly loaded P4 engine (engine.load_task first) with one rebuild."""
+        from .objects import OBJECT_BODY
+
+        SteppedBar().install(engine, rebuild=False)        # prepares the P4 scene; its bar is replaced below
+
+        def place(world, bodies, x, y, top):
+            index = list(world).index(bodies[TARGET])
+            world.remove(bodies[TARGET])
+            half_yaw = math.radians(self.yaw_deg)/2
+            body = self.target.build(world, OBJECT_BODY, (x, y, top+DROP_CLEARANCE_M),
+                                     (math.cos(half_yaw), 0., 0., math.sin(half_yaw)))
+            world.remove(body)
+            world.insert(index, body)                       # where the bar was, so the body order is unchanged
+            return body
+
+        install_lab_scene(self, engine, place, xml_hook)
+
+
 def scene_from_description(description):
-    """The LabScene a manifest or plan describes (dataclasses.asdict of a LabScene)."""
+    """The LabScene or LabObjectScene a manifest or plan describes (dataclasses.asdict of the scene)."""
     values = dict(description)
+    if 'target' in values:
+        from .objects import object_from_description
+        values['target'] = object_from_description(dict(values['target'], category=values['category']))
+        values['obstacles'] = tuple(LabObstacle(item['x_from_base_m'], item['y_m'], item['yaw_deg'],
+                                                tuple(item['half_size_m'])) for item in values['obstacles'])
+        values['start_offset_m'] = tuple(values['start_offset_m'])
+        values['camera_jitter'] = CameraJitter(**{key: tuple(value) for key, value in values['camera_jitter'].items()})
+        values['layout'] = LabLayout(**{key: tuple(value) if isinstance(value, list) else value
+                                        for key, value in values['layout'].items()})
+        return LabObjectScene(**values)
     values['bar'] = SteppedBar(**values['bar'])
     values['obstacles'] = tuple(LabObstacle(item['x_from_base_m'], item['y_m'], item['yaw_deg'],
                                             tuple(item['half_size_m'])) for item in values['obstacles'])
