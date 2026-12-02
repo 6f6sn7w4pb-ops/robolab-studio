@@ -95,6 +95,25 @@ class GeomSpec:
         return centre-half, centre+half
 
 
+# The Panda fingers, measured on the model with the gripper open and pointing down (A2): the pads reach from
+# PAD_BELOW_SITE_M below the grip site to PAD_ABOVE_SITE_M above it, the fingertips FINGERTIP_BELOW_SITE_M below.
+PAD_BELOW_SITE_M = .0044
+PAD_ABOVE_SITE_M = .0116
+FINGERTIP_BELOW_SITE_M = .0130
+PAD_CENTRE_ABOVE_SITE_M = (PAD_ABOVE_SITE_M-PAD_BELOW_SITE_M)/2
+
+
+@dataclass(frozen=True)
+class GraspOption:
+    """A two-finger grasp of a part for a vertical approach, in the object frame."""
+    part: str
+    position: tuple           # grip site
+    closing: tuple            # unit, horizontal; the opposite direction is the same grasp
+    width_m: float            # across the part along the closing axis
+    preference: float = 0.    # added to the teacher's score: lower is preferred
+    geom: str = ''            # a geom of the part (suffix), for the plan record
+
+
 class LabObject:
     """Base of the categories. Subclasses are frozen dataclasses with a class-level `category`, `upright`
     (stands on the table or lies on it), `parts` (name, part type, graspable) and `geoms()`."""
@@ -103,6 +122,10 @@ class LabObject:
     parts = ()
 
     def geoms(self):
+        raise NotImplementedError
+
+    def grasp_options(self, part):
+        """GraspOptions for one part (by name); the generic teacher checks them like its own candidates."""
         raise NotImplementedError
 
     def describe(self):
