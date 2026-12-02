@@ -9,6 +9,7 @@ scripts/train.py main(config). Run with openpi's interpreter, from any directory
   PY=~/projects/openpi/.venv/bin/python
   $PY scripts/openpi_robolab.py norm-stats
   $PY scripts/openpi_robolab.py train --batch-size 32 --steps 300 --exp-name probe_bs32 --measure outputs/openpi_probe/bs32.json
+  $PY scripts/openpi_robolab.py norm-stats --repo-id robolab/lab_a0_train      # another dataset under $HF_LEROBOT_HOME
 
 Paths: norm stats go to outputs/openpi_assets/<config>/<repo_id>, checkpoints to outputs/openpi_checkpoints/<config>/<exp>.
 Both are under outputs/, which later becomes a link to the work disk. Weights for pi05_base are fetched by openpi's
@@ -88,12 +89,12 @@ def openpi_script(name):
     return importlib.import_module(name)
 
 
-def check_environment():
+def check_environment(repo_id=REPO_ID):
     home = os.environ.get('HF_LEROBOT_HOME')
     if not home:
         raise SystemExit('Set HF_LEROBOT_HOME (e.g. ~/projects/robolab-studio/outputs/lerobot), the same value used '
                          'by scripts/convert_p4_to_lerobot.py.')
-    dataset = Path(home).expanduser()/REPO_ID
+    dataset = Path(home).expanduser()/repo_id
     if not (dataset/'meta'/'info.json').is_file():
         raise SystemExit(f'LeRobot dataset not found at {dataset}')
     return dataset
@@ -174,15 +175,16 @@ def dir_bytes(path):
 
 
 def norm_stats(args):
-    check_environment()
-    config = register(make_config())
+    check_environment(args.repo_id)
+    config = register(make_config(repo_id=args.repo_id))
     openpi_script('compute_norm_stats').main(config.name)
     print(json.dumps(dict(event='norm_stats', path=str(Path(config.assets_dirs)/config.data.repo_id))), flush=True)
 
 
 def train(args):
-    dataset = check_environment()
-    config = register(make_config(batch_size=args.batch_size, num_train_steps=args.steps, exp_name=args.exp_name))
+    dataset = check_environment(args.repo_id)
+    config = register(make_config(batch_size=args.batch_size, num_train_steps=args.steps, exp_name=args.exp_name,
+                                  repo_id=args.repo_id))
     norm = Path(config.assets_dirs)/config.data.repo_id/'norm_stats.json'
     if not norm.is_file():
         raise SystemExit(f'Run norm-stats first ({norm} is missing)')
@@ -248,8 +250,10 @@ def train(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
-    sub.add_parser('norm-stats', help='compute normalization statistics with openpi for our dataset')
+    stats = sub.add_parser('norm-stats', help='compute normalization statistics with openpi for our dataset')
     cmd = sub.add_parser('train', help='short LoRA training run through openpi scripts/train.py main(config)')
+    for command in (stats, cmd):
+        command.add_argument('--repo-id', default=REPO_ID, help='LeRobot dataset under $HF_LEROBOT_HOME')
     cmd.add_argument('--batch-size', type=int, required=True)
     cmd.add_argument('--steps', type=int, required=True)
     cmd.add_argument('--exp-name', required=True)
