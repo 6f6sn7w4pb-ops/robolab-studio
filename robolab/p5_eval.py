@@ -726,8 +726,10 @@ def build_summary(root, *, recheck=None, elapsed_wall_s=None, status=None):
     controls = [row for row in rows if row['case']['split'] == 'control']
     # Anti-roll changes the target-floor contact on purpose, so those episodes cannot match the
     # recorded demonstration; they are counted separately instead of failing the identity check.
+    # A lab scene carries its own anti-roll setting, recorded and evaluated alike, so it is always compared.
     compared_rows = [row for row in rows if row.get('reference')]
-    reference_rows = [row for row in compared_rows if not (row.get('scene_variant') or {}).get('anti_roll')]
+    reference_rows = [row for row in compared_rows if row.get('observation_layout') == LAB_OBSERVATION_LAYOUT
+                      or not (row.get('scene_variant') or {}).get('anti_roll')]
     runs = [dict(path=row['path'], case_id=row['case']['case_id'], scene_id=row['case']['scene']['scene_id'],
                  split=row['case']['split'], family=row['case']['family'], part=row['case']['part'],
                  phrasing=row['case']['instruction']['phrasing'], instruction=dict(en=row['case']['instruction']['en'],

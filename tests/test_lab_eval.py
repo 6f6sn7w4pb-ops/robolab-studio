@@ -113,13 +113,19 @@ class LabDatasetTests(unittest.TestCase):
                                 scene=dict(scene_id='s'), instruction=dict(en='Grasp the thicker end of the bar.',
                                                                            phrasing='seen')),
                       policy=dict(policy_id='grasp_teacher', is_vla=False), observation_layout=LAB_OBSERVATION_LAYOUT,
-                      metrics=metrics, outcome=dict(OUTCOME, max_lift_m=.15), error=None, keyframes=[], reference=None)
+                      metrics=metrics, outcome=dict(OUTCOME, max_lift_m=.15), error=None, keyframes=[],
+                      # a cylinder lab scene carries its own anti-roll, recorded and evaluated alike
+                      scene_variant=dict(anti_roll=True, appearance={}),
+                      reference=dict(identical=True, physics_identical=True, verdict_equal=True))
         (self.root/'episodes'/case_id).mkdir(parents=True)
         (self.root/'episodes'/case_id/'result.json').write_bytes(canonical_json(result))
         summary = build_summary(self.root)
         self.assertIsNone(summary['runs'][0]['instruction']['zh'])
         self.assertEqual(summary['results']['overall']['arm_environment_contact']['count'], 0)
         self.assertEqual(summary['results']['overall']['success']['count'], 1)
+        self.assertEqual(summary['reference'], dict(compared=1, identical=1, physics_identical=1,
+                                                    excluded_physics_variant=0))
+        self.assertTrue(summary['harness_checks']['reference_identical'])
 
 
 class LabReferenceTests(unittest.TestCase):
