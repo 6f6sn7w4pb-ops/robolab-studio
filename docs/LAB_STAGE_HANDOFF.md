@@ -285,6 +285,16 @@ XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 \
   $PY scripts/openpi_robolab.py train --batch-size 32 --steps 300 --exp-name <实验名> --measure outputs/openpi_probe/<实验名>.json
 ```
 
+实验室数据（A0-4c3 起）：转换时默认带上 5 个额外字段（预期接触点、部位中心等，见 DATA_GENERATOR_DESIGN.md 5.3 节）；归一化统计和训练加 `--repo-id`。在新实验室电脑上，`norm-stats` 和 `train` 要改用 `scripts/lab_pc/run_openpi_robolab.py` 启动（参数相同），否则会段错误，见 [lab_handover/NEW_LAB_PC.md](lab_handover/NEW_LAB_PC.md) 第 5 节。
+
+```bash
+$PY scripts/convert_p4_to_lerobot.py convert --hdf5 outputs/lab_a0/export/lab_train.hdf5 --repo-id robolab/lab_a0_train
+$PY scripts/convert_p4_to_lerobot.py verify  --hdf5 outputs/lab_a0/export/lab_train.hdf5 --repo-id robolab/lab_a0_train
+$PY scripts/lab_pc/run_openpi_robolab.py norm-stats --repo-id robolab/lab_a0_train
+```
+
+前面两步（后端环境）：`python scripts/export_lab_dataset.py --dataset outputs/lab_a0` 导出 HDF5 训练文件 v2；评估实验室数据集见 [P5_EVAL_FORMAT.md](P5_EVAL_FORMAT.md) 第 8 节。
+
 openpi 的命令在 `~/projects/openpi` 下运行，先确认没有激活 `vla` 环境：
 
 ```bash
