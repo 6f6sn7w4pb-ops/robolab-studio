@@ -1,6 +1,8 @@
 """Real cameras and physics; mock model only. No VLA weights are loaded."""
 import base64
 import json
+import os
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -11,6 +13,17 @@ from robolab.policy import validate_observation,scan_checkpoints
 ROOT=Path(__file__).resolve().parents[1]
 
 class PipelineTests(unittest.TestCase):
+    def setUp(self):
+        # The scripted grasp records a P2 episode; keep it out of outputs/p2_grasp.
+        self.scratch=tempfile.TemporaryDirectory()
+        self.previous=os.environ.get('ROBOLAB_P2_OUTPUT_DIR')
+        os.environ['ROBOLAB_P2_OUTPUT_DIR']=self.scratch.name
+
+    def tearDown(self):
+        if self.previous is None: os.environ.pop('ROBOLAB_P2_OUTPUT_DIR',None)
+        else: os.environ['ROBOLAB_P2_OUTPUT_DIR']=self.previous
+        self.scratch.cleanup()
+
     def test_mock_physics_and_scripted_grasp(self):
         e=Engine(); evidence=ROOT/'evidence'; evidence.mkdir(exist_ok=True)
         try:

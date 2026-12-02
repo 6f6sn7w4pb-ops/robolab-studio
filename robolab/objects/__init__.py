@@ -1,0 +1,14 @@
+"""Parametric everyday objects for the lab datasets (design section 3.4, phase A).
+
+Each category is a frozen dataclass built from MuJoCo primitives (boxes, cylinders, capsules, ellipsoids):
+- `sample(key, seed)`: parameters from the category's ranges, reproducible from the key and seed;
+- `geoms()`: the collision geoms in the object frame (origin on the table under the object, z up);
+- `parts` and `part_table()`: every geom belongs to exactly one part;
+- `describe()` and `object_from_description()`: a JSON round trip;
+- `build(parent, body, pos, quat)`: the MJCF body with a free joint.
+"""
+from .base import CATEGORY_CLASSES, OBJECT_BODY, OBJECT_SEED, GeomSpec, LabObject, object_from_description
+from .cup import Mug, Tumbler
+
+__all__ = ['CATEGORY_CLASSES', 'OBJECT_BODY', 'OBJECT_SEED', 'GeomSpec', 'LabObject', 'Mug', 'Tumbler',
+           'object_from_description']

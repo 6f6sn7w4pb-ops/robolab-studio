@@ -22,8 +22,9 @@ def _axis_angle(rotation):
 
 
 class SyntheticOsc:
-    """Use SingleArm.control and the normal substep loop on an isolated P4 scene."""
-    def __init__(self, engine):
+    """Use SingleArm.control and the normal substep loop on an isolated P4 scene. `target_body` is the body
+    whose finger contacts are sampled (the stepped bar unless a lab object scene names its own)."""
+    def __init__(self, engine, target_body=TARGET):
         from robosuite import macros
         from robosuite.controllers import load_controller_config
         from robosuite.robots.single_arm import SingleArm
@@ -61,7 +62,7 @@ class SyntheticOsc:
         self.controller = controller
         self.pose = mujoco.MjData(engine.model)
         engine.data = engine.robot.data = data
-        engine.configure_contacts(target_body=TARGET)
+        engine.configure_contacts(target_body=target_body)
 
     def action_toward(self, position, rotation, opening):
         site = self.engine.robot.site

@@ -6,6 +6,12 @@
   run_p5_eval.py --policy teacher --scene-set extended --anti-roll [--appearance all] --output-dir DIR
   run_p5_eval.py --policy adapter:<name> --endpoint http://HOST:PORT [--image-encoding png|jpeg] --output-dir DIR
   run_p5_eval.py --output-dir DIR --resume | --resummarize
+  run_p5_eval.py --policy grasp_teacher --dataset outputs/lab_a0 --splits test_instance,control --reference --output-dir DIR
+
+Lab datasets (plan v2, collected by build_lab_dataset.py): the member episodes of the chosen splits, plus the
+blocked controls with 'control'; 300 ticks by default; the state in the robot base frame (lab training view v2);
+metrics v3 count the arm or hand touching a table or an obstacle as a collision. English instructions only; no
+extended scene set, anti-roll or appearance options (a lab scene carries its own anti-roll setting).
 
 Policies: teacher (privileged rule teacher, harness reference), wrong_part_teacher (aims at the
 other part; part-metric control), grasp_teacher (the generic rule teacher of the new data generator:
@@ -136,7 +142,7 @@ def main():
                         help='how adapter policies receive images: png (lossless, default) or jpeg (quality 95, '
                              'what runs before 2026-11-25 used). --resume keeps the encoding of the original run')
     parser.add_argument('--dataset', type=Path, default=ROOT/'outputs'/'p4d_dataset_v1',
-                        help='P4-D dataset directory whose plan supplies the scenes')
+                        help='P4-D dataset directory whose plan supplies the scenes, or a collected lab dataset')
     parser.add_argument('--splits', default='test_instance,test_unseen')
     parser.add_argument('--scene-set', choices=('dataset', 'extended'), default='dataset',
                         help='dataset: the P4-D plan test cases; extended: plus the audited extra test scenes')
@@ -145,7 +151,8 @@ def main():
     parser.add_argument('--appearance', default='',
                         help='rendering variation: lighting,background,objects (comma list), all, or none')
     parser.add_argument('--language', choices=('en', 'zh'), default='en')
-    parser.add_argument('--horizon', type=int, default=0, help='ticks per episode (default: dataset length)')
+    parser.add_argument('--horizon', type=int, default=0,
+                        help='ticks per episode (default: the P4 dataset length; 300 for lab datasets)')
     parser.add_argument('--execute-steps', type=int, default=0, help='actions executed per chunk (0 = whole chunk)')
     parser.add_argument('--keyframe-every', type=int, default=20)
     parser.add_argument('--reference', action='store_true',
@@ -167,8 +174,9 @@ def main():
     if not 1 <= args.workers <= 4:
         parser.error('--workers must be 1-4')
     from robolab.p4_osc_recording import TICKS
-    from robolab.p5_eval import (EVAL_SPLITS, build_summary, compare_runs, config_document, describe_without_loading,
-                                 policy_spec, publish_json, read_json, select_cases)
+    from robolab.p5_eval import (EVAL_SPLITS, LAB_HORIZON, build_summary, compare_runs, config_document,
+                                 describe_without_loading, is_lab_dataset, policy_spec, publish_json, read_json,
+                                 select_cases)
     from robolab.p5_variation import parse_appearance
 
     root = args.output_dir.resolve()
@@ -184,7 +192,7 @@ def main():
         config = read_json(root/'eval_config.json')
     else:
         splits = tuple(name for name in args.splits.split(',') if name)
-        known = set(EVAL_SPLITS)|{'train', 'validation', 'control'}
+        known = set(EVAL_SPLITS)|{'train', 'validation', 'control', 'test_category', 'test_part'}
         if not splits or set(splits)-known:
             parser.error('unknown split in --splits')
         try:
@@ -198,6 +206,9 @@ def main():
         except ValueError as error:
             parser.error(str(error))
         dataset = args.dataset.resolve()
+        lab = is_lab_dataset(dataset)
+        if lab and (args.language != 'en' or args.scene_set != 'dataset' or args.anti_roll or appearance):
+            parser.error('lab datasets: English only, and no --scene-set extended, --anti-roll or --appearance')
         plan, cases, scene_info = select_cases(dataset, set(splits), args.scene_set)
         if args.limit:
             cases = cases[:args.limit]
@@ -205,7 +216,7 @@ def main():
             parser.error('no planned cases in the selected splits')
         root.mkdir(parents=True, exist_ok=False)
         config = config_document(spec, describe_without_loading(spec), dataset, plan, cases, splits=splits,
-                                 language=args.language, horizon=args.horizon or TICKS,
+                                 language=args.language, horizon=args.horizon or (LAB_HORIZON if lab else TICKS),
                                  execute_steps=args.execute_steps, keyframe_every=args.keyframe_every,
                                  reference=args.reference, commit=_commit(), scene_set=args.scene_set,
                                  scene_set_sha256=scene_info['sha256'], anti_roll=args.anti_roll,

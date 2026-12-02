@@ -33,9 +33,15 @@ CONFIG_SCHEMA = 'robolab.p5_eval_config.v1'
 EPISODE_SCHEMA = 'robolab.p5_eval_episode.v1'
 SUMMARY_SCHEMA = 'robolab.p5_eval_summary.v1'
 OBSERVATION_LAYOUT = 'p4_training_view_v1'
+# Lab scenes: observations like a row of the lab training view v2 (state in the robot base frame).
+LAB_OBSERVATION_LAYOUT = 'lab_training_view_v2'
 # v2: the pre-contact window ends one tick before the first sampled finger contact, because
 #     contacts are sampled at the start of a tick and the touch can happen inside the previous tick.
 METRICS_VERSION = 2
+# v3 (lab scenes only): the arm or hand touching a table or an obstacle is a collision and fails the episode
+#     (as it makes a recorded demonstration unusable); touching the target object is not counted.
+LAB_METRICS_VERSION = 3
+LAB_HORIZON = 300               # design decision 3: lab evaluations run 300 ticks
 EVAL_SPLITS = ('test_instance', 'test_unseen')
 SETTLE_TICKS = 12               # same rested-pose reference tick as the dataset metrics (0.6 s)
 OBSTACLE_MOVED_M = .002
@@ -150,7 +156,7 @@ def bridge_observation(observation, observation_id, image_encoding=DEFAULT_IMAGE
             'images': {name: {'encoding': label, 'width': 224, 'height': 224, 'origin': 'top_left',
                               'data': encode(observation['images'][name])} for name in CAMERAS},
             'proprio': [float(x) for x in observation['state']], 'joints': [float(x) for x in observation['joints']],
-            'calibration': observation['calibration'], 'state_layout': OBSERVATION_LAYOUT,
+            'calibration': observation['calibration'], 'state_layout': observation.get('layout', OBSERVATION_LAYOUT),
             'image_convention': 'canonical_top_left', 'action_space': observation['action_space'],
             'episode_tick': observation['tick']}
 
@@ -213,10 +219,12 @@ def policy_spec(text, endpoint='', timeout=10., image_encoding=DEFAULT_IMAGE_ENC
 
 
 class Observer:
-    """Build training-view observations from the live (pre-action) simulator state."""
-    def __init__(self, engine, instruction, language):
+    """Build training-view observations from the live (pre-action) simulator state.
+
+    The P4 layout gives the state in world coordinates (the first datasets); the lab layout gives it in the
+    robot base frame with the lab training view's own reader, so training rows and observations match."""
+    def __init__(self, engine, instruction, language, layout=OBSERVATION_LAYOUT):
         import mujoco
-        from .p4_dataset_export import StateReader
         from .p4_osc import ACTION_SPACE
 
         self.mujoco = mujoco
@@ -224,7 +232,15 @@ class Observer:
         self.instruction = instruction
         self.language = language
         self.action_space = ACTION_SPACE
-        self.state = StateReader(engine.base_xml)
+        self.layout = layout
+        if layout == LAB_OBSERVATION_LAYOUT:
+            from .lab_export import BaseStateReader
+            self.state = BaseStateReader(engine.base_xml)
+        elif layout == OBSERVATION_LAYOUT:
+            from .p4_dataset_export import StateReader
+            self.state = StateReader(engine.base_xml)
+        else:
+            raise ValueError(f'unknown observation layout {layout!r}')
         self.shadow = mujoco.MjData(engine.model)
 
     def __call__(self, tick, time_s):
@@ -237,9 +253,9 @@ class Observer:
         self.mujoco.mj_kinematics(model, shadow)
         self.mujoco.mj_comPos(model, shadow)
         self.mujoco.mj_camlight(model, shadow)
-        state, joints, _, _ = self.state(data.qpos)
+        state, joints = self.state(data.qpos)[:2]
         return dict(tick=tick, time_s=time_s, instruction=self.instruction, language=self.language,
-                    images=self.engine.camera_rgb(shadow), state=state, joints=joints,
+                    images=self.engine.camera_rgb(shadow), state=state, joints=joints, layout=self.layout,
                     calibration=self.engine.camera_calibration(shadow), action_space=self.action_space)
 
 
@@ -278,7 +294,7 @@ class Reference:
                                           for name in CAMERAS))
             self._note('state', tick, np.array_equal(observation['state'], self.state[tick]))
 
-    def report(self, outcome, ticks):
+    def report(self, outcome, ticks, metrics=None):
         complete = ticks == len(self.trace) and self.compared['action'] == len(self.trace)
         identical = complete and all(value is None for value in self.first.values())
         # Physics only (actions, qpos, verdict): what an appearance variant must leave unchanged.
@@ -289,12 +305,58 @@ class Reference:
                     physics_identical=physics and outcome == self.outcome)
 
 
+class LabReference(Reference):
+    """Recorded lab episode (v2 trace + lab training view) to compare tick by tick.
+
+    The recording stops when the teacher's plan ends; the evaluation runs its full horizon, so the ticks the
+    recording covers are compared, and the verdict (success) instead of the whole outcome, which also counts
+    how long the object was held."""
+    def __init__(self, dataset_root, case_id, export_index):
+        directory = dataset_root/'episodes'/case_id
+        self.trace = [json.loads(line) for line in (directory/'trace.jsonl').read_bytes().splitlines()]
+        manifest = json.loads((directory/'manifest.json').read_bytes())
+        self.outcome, self.success = manifest['outcome'], manifest['metrics']['success']
+        self.images = self.state = None
+        if case_id in export_index:
+            import h5py
+
+            path, demo = export_index[case_id]
+            with h5py.File(path, 'r') as handle:
+                group = handle['data'][demo]
+                self.state = group['obs/state'][()]
+                self.images = {'agentview': group['obs/agentview_rgb'][()],
+                               'robot0_eye_in_hand': group['obs/eye_in_hand_rgb'][()]}
+        self.first = dict(action=None, qpos=None, image=None, state=None)
+        self.compared = dict(action=0, qpos=0, image=0, state=0)
+
+    def check(self, tick, observation, action, qpos_after):
+        if tick >= len(self.trace):
+            return
+        row = self.trace[tick]
+        self._note('action', tick, list(action) == row['action'])
+        self._note('qpos', tick, np.array_equal(qpos_after, row['qpos_after']))
+        if self.images is not None:
+            self._note('image', tick, all(np.array_equal(observation['images'][name], self.images[name][tick])
+                                          for name in CAMERAS))
+            self._note('state', tick, np.array_equal(observation['state'], self.state[tick]))
+
+    def report(self, outcome, ticks, metrics=None):
+        complete = ticks >= len(self.trace) and self.compared['action'] == len(self.trace)
+        verdict = metrics is not None and metrics['success'] == self.success
+        identical = complete and verdict and all(value is None for value in self.first.values())
+        physics = complete and verdict and self.first['action'] is None and self.first['qpos'] is None
+        return dict(reference_ticks=len(self.trace), compared=self.compared, first_divergence_tick=self.first,
+                    exported_view_compared=self.images is not None, verdict_equal=verdict,
+                    identical=identical, physics_identical=physics)
+
+
 def export_case_index(dataset_root):
-    """case_id -> (hdf5 path, demo group) over the exported training view, if present."""
+    """case_id -> (hdf5 path, demo group) over the exported training view (P4 or lab v2), if present."""
     import h5py
 
     index = {}
-    for path in sorted((dataset_root/'export').glob('p4_osc_*.hdf5')):
+    export = dataset_root/'export'
+    for path in sorted(export.glob('p4_osc_*.hdf5'))+sorted(export.glob('lab_*.hdf5')):
         with h5py.File(path, 'r') as handle:
             for name in handle['data']:
                 index[handle['data'][name].attrs['case_id']] = (path, name)
@@ -318,11 +380,13 @@ def _rotation_deg(model_quat_ref, quat):
     return float(np.degrees(np.arccos(np.clip(cosine, -1., 1.))))
 
 
-def episode_metrics(case, outcome, rows, error=None, parts=PART_TABLE):
+def episode_metrics(case, outcome, rows, error=None, parts=PART_TABLE, lab=False):
     """Policy-agnostic verdict from the per-tick trace and the dataset's contact evidence.
 
     case.part is the requested part type; the outcome lists part names of `parts`. Any part of another
-    type counts as the wrong part.
+    type counts as the wrong part. With `lab` (a lab-scene evaluation, metrics v3) every row carries the arm
+    and hand contacts ('arm_contacts'); one with anything but the target object is a collision and fails
+    the episode.
     """
     ticks = len(rows)
     rested = rows[min(SETTLE_TICKS, ticks)-1] if ticks else None
@@ -353,9 +417,15 @@ def episode_metrics(case, outcome, rows, error=None, parts=PART_TABLE):
     wrong_part = any(name in others for name in outcome['contacted_parts'])
     requested_held = any(parts.answers(name, part) for name in outcome['held_parts'])
     other_held = any(name in others for name in outcome['held_parts'])
-    collision = outcome['finger_obstacle_frames'] > 0 or obstacle_moved >= OBSTACLE_MOVED_M
+    arm_ticks = environment_ticks = 0
+    if lab:
+        target_geoms = {geom for part in parts.parts for geom in part.geoms}
+        arm_ticks = sum(bool(row['arm_contacts']) for row in rows)
+        environment_ticks = sum(any(other not in target_geoms for _, other in row['arm_contacts']) for row in rows)
+    collision = outcome['finger_obstacle_frames'] > 0 or obstacle_moved >= OBSTACLE_MOVED_M or environment_ticks > 0
     success = (error is None and requested_held and not other_held
-               and outcome['finger_obstacle_frames'] == 0 and obstacle_moved < OBSTACLE_MOVED_M)
+               and outcome['finger_obstacle_frames'] == 0 and obstacle_moved < OBSTACLE_MOVED_M
+               and environment_ticks == 0)
     reasons = []
     if error is not None:
         reasons.append(error['kind'])
@@ -373,18 +443,25 @@ def episode_metrics(case, outcome, rows, error=None, parts=PART_TABLE):
         reasons.append('finger_obstacle_contact')
     if obstacle_moved >= OBSTACLE_MOVED_M:
         reasons.append('obstacle_moved')
+    if environment_ticks:
+        reasons.append('arm_environment_contact')
     match = outcome['first_match_sample_index']
     actions = np.asarray([row['action'] for row in rows], float) if rows else np.zeros((0, 7))
-    return dict(metrics_version=METRICS_VERSION, ticks=ticks, success=success, part_hit=part_hit,
-                wrong_part_contacted=wrong_part, lifted=outcome['lifted'], collision=collision,
-                any_part_contacted=bool(outcome['contacted_parts']),
-                finger_obstacle_frames=outcome['finger_obstacle_frames'], obstacle_max_displacement_m=obstacle_moved,
-                first_finger_target_contact_tick=first_contact,
-                target_disturbed_before_contact=(disturb_angle >= DISTURB_ROTATION_DEG or disturb_move >= DISTURB_MOVE_M),
-                pre_contact_target_rotation_deg=disturb_angle, pre_contact_target_displacement_m=disturb_move,
-                time_to_success_s=None if match is None or not success else round((match+1)*.05, 6),
-                saturated_action_ticks=int(np.any(np.abs(actions[:, :6]) >= 1., axis=1).sum()) if rows else 0,
-                failure_reasons=[] if success else reasons)
+    metrics = dict(metrics_version=LAB_METRICS_VERSION if lab else METRICS_VERSION, ticks=ticks, success=success,
+                   part_hit=part_hit,
+                   wrong_part_contacted=wrong_part, lifted=outcome['lifted'], collision=collision,
+                   any_part_contacted=bool(outcome['contacted_parts']),
+                   finger_obstacle_frames=outcome['finger_obstacle_frames'], obstacle_max_displacement_m=obstacle_moved,
+                   first_finger_target_contact_tick=first_contact,
+                   target_disturbed_before_contact=(disturb_angle >= DISTURB_ROTATION_DEG or disturb_move >= DISTURB_MOVE_M),
+                   pre_contact_target_rotation_deg=disturb_angle, pre_contact_target_displacement_m=disturb_move,
+                   time_to_success_s=None if match is None or not success else round((match+1)*.05, 6),
+                   saturated_action_ticks=int(np.any(np.abs(actions[:, :6]) >= 1., axis=1).sum()) if rows else 0,
+                   failure_reasons=[] if success else reasons)
+    if lab:
+        metrics.update(arm_contact_ticks=arm_ticks, arm_environment_ticks=environment_ticks,
+                       arm_environment_contact=environment_ticks > 0)
+    return metrics
 
 
 def run_eval_episode(engine, case, policy, directory, *, language='en', horizon=None, execute_steps=0,
@@ -398,24 +475,31 @@ def run_eval_episode(engine, case, policy, directory, *, language='en', horizon=
     from .p5_variation import load_eval_scene
     from .policy import validate_actions
 
-    horizon = horizon or TICKS
+    obstacle_joints = getattr(case.scene, 'obstacle_joints', None)      # lab scenes: 0-2 obstacles
+    lab = obstacle_joints is not None
+    horizon = horizon or (LAB_HORIZON if lab else TICKS)
     if horizon <= SETTLE_TICKS:
         raise ValueError('horizon must exceed the settle reference tick')
     parts.check_requested(case.part)
+    if lab and language != 'en':
+        raise ValueError('lab cases have English instructions only')
     directory.mkdir(parents=True, exist_ok=False)
     started = time.monotonic()
     osc, variant = load_eval_scene(engine, case.scene, anti_roll=anti_roll, appearance=appearance)
     model = engine.model
     parts.check_model(model)
     instruction = case.instruction_en if language == 'en' else case.instruction_zh
-    observe = Observer(engine, instruction, language)
+    observe = Observer(engine, instruction, language, LAB_OBSERVATION_LAYOUT if lab else OBSERVATION_LAYOUT)
     target = int(model.joint(parts.body+'_joint').qposadr[0])
     qadr_z = target+2
-    obstacle_joints = getattr(case.scene, 'obstacle_joints', None)      # lab scenes: 0-2 obstacles
     if obstacle_joints is None:
         obstacle = int(model.joint(OBSTACLE_JOINT).qposadr[0])
     else:
+        from .lab_recording import robot_environment_contacts
+        from .p3_contact import geoms_below
         obstacles = [int(model.joint(name).qposadr[0]) for name in obstacle_joints]
+        robot_geoms = geoms_below(model, model.body('robot0_base').id)
+        finger_geoms = set().union(*(geoms_below(model, int(model.jnt_bodyid[j])) for j in engine.robot.gids))
     evidence = PartEvidence(case.part, float(engine.data.qpos[qadr_z]), sample_period_s=OSC_PERIOD_S, parts=parts)
     initial_sha = hashlib.sha256(canonical_json(engine.data.qpos.tolist())).hexdigest()
     policy.reset(EpisodeContext(engine, osc, case, instruction, language, parts))
@@ -452,7 +536,8 @@ def run_eval_episode(engine, case, policy, directory, *, language='en', horizon=
             observed = evidence.observe(sample, sample['state_at_solver']['qpos'][qadr_z])
             qpos = engine.data.qpos
             placed = (dict(obstacle_position_m=qpos[obstacle:obstacle+3].tolist()) if obstacle_joints is None else
-                      dict(obstacle_positions_m=[qpos[address:address+3].tolist() for address in obstacles]))
+                      dict(obstacle_positions_m=[qpos[address:address+3].tolist() for address in obstacles],
+                           arm_contacts=robot_environment_contacts(model, engine.data, robot_geoms, finger_geoms)))
             row = dict(tick=tick, queried=queried, action=action, state=observation['state'].tolist(),
                        target_pose=qpos[target:target+7].tolist(), **placed,
                        actual_part=observed['actual_part'], per_finger_parts=observed['per_finger_parts'],
@@ -472,13 +557,15 @@ def run_eval_episode(engine, case, policy, directory, *, language='en', horizon=
                 keyframes.append(dict(tick=tick, actual_part=observed['actual_part'], lift_m=observed['lift_m'],
                                       files=names))
     outcome = evidence.result()
-    metrics = episode_metrics(case, outcome, rows, error, parts)
+    metrics = episode_metrics(case, outcome, rows, error, parts, lab=lab)
     result = dict(schema=EPISODE_SCHEMA, status='finished', case=case.describe(), policy=policy.describe(),
                   language=language, instruction=instruction, horizon=horizon, execute_steps=execute_steps,
-                  observation_layout=OBSERVATION_LAYOUT, action_space=observe.action_space, scene_variant=variant,
+                  observation_layout=observe.layout, action_space=observe.action_space, scene_variant=variant,
                   initial_qpos_sha256=initial_sha, outcome=outcome, metrics=metrics, error=error,
                   policy_queries=queries, keyframes=keyframes,
-                  reference=None if reference is None else reference.report(outcome, len(rows)))
+                  reference=None if reference is None else reference.report(outcome, len(rows), metrics=metrics))
+    if lab:
+        result['part_table'] = parts.describe()         # metrics can be recomputed from the files alone
     (directory/RESULT_FILE).write_bytes(canonical_json(result)+b'\n')
     timing = dict(wall_s=round(time.monotonic()-started, 3), policy_queries=queries,
                   mean_policy_latency_ms=round(1000*float(np.mean(latencies)), 3) if latencies else None,
@@ -501,12 +588,14 @@ def wilson(successes, total, z=1.959964):
 
 
 RATE_KEYS = ('success', 'part_hit', 'wrong_part_contacted', 'lifted', 'collision', 'target_disturbed_before_contact')
+LAB_RATE_KEYS = RATE_KEYS+('arm_environment_contact',)
 
 
 def group_stats(rows):
     total = len(rows)
     stats = dict(episodes=total, errors=sum(row['error'] is not None for row in rows))
-    for key in RATE_KEYS:
+    lab = any('arm_environment_contact' in row['metrics'] for row in rows)
+    for key in LAB_RATE_KEYS if lab else RATE_KEYS:
         count = sum(bool(row['metrics'][key]) for row in rows)
         low, high = wilson(count, total)
         stats[key] = dict(count=count, rate=count/total if total else None, ci95=[low, high])
@@ -550,8 +639,35 @@ def publish_json(path, value):
     temporary.replace(path)
 
 
+def is_lab_dataset(dataset_root):
+    path = Path(dataset_root)/'plan.json'
+    return path.is_file() and read_json(path).get('schema') == 'robolab.lab_dataset_plan.v2'
+
+
+def select_lab_cases(dataset_root, splits, scene_set='dataset'):
+    """A collected lab dataset: the member episodes of the chosen splits in plan order (scenes the teacher
+    could not grasp were replaced by reserves), then the blocked controls if 'control' is chosen."""
+    from .lab_collection import load_plan
+    from .lab_dataset import canonical_digest
+
+    if scene_set != 'dataset':
+        raise ValueError('lab datasets have no extended scene set')
+    index = read_json(Path(dataset_root)/'result.json')
+    if not index.get('passed'):
+        raise ValueError('the lab collection did not pass its gate (result.json)')
+    document, cases, controls = load_plan(dataset_root)
+    members = {case_id for split in splits for case_id in index['members'].get(split, [])}
+    chosen = [case for case in cases if case.case_id in members]+(list(controls) if 'control' in splits else [])
+    info = dict(audit=document['audit'], extra_cases=0,
+                sha256=canonical_digest(dict(plan_sha256=document['plan_sha256'],
+                                             case_ids=[case.case_id for case in chosen])))
+    return document, chosen, info
+
+
 def select_cases(dataset_root, splits, scene_set='dataset'):
     """(plan, chosen cases, scene-set info); 'extended' adds the audited extra test scenes."""
+    if is_lab_dataset(dataset_root):
+        return select_lab_cases(dataset_root, splits, scene_set)
     from .p4_dataset_build import load_plan, ordered_cases
     from .p5_scenes import scene_set_cases
     plan, cases, controls = load_plan(dataset_root)
@@ -565,7 +681,13 @@ def recompute_metrics(directory, result):
     from types import SimpleNamespace
 
     rows = [json.loads(line) for line in (directory/TRACE_FILE).read_bytes().splitlines()]
-    metrics = episode_metrics(SimpleNamespace(part=result['case']['part']), result['outcome'], rows, result['error'])
+    if result.get('observation_layout') == LAB_OBSERVATION_LAYOUT:
+        from .parts import PartTable
+        metrics = episode_metrics(SimpleNamespace(part=result['case']['part']), result['outcome'], rows,
+                                  result['error'], PartTable.from_description(result['part_table']), lab=True)
+    else:
+        metrics = episode_metrics(SimpleNamespace(part=result['case']['part']), result['outcome'], rows,
+                                  result['error'])
     metrics['recomputed_from_files'] = True
     return metrics
 
@@ -594,7 +716,8 @@ def build_summary(root, *, recheck=None, elapsed_wall_s=None, status=None):
         if path.is_file():
             row = read_json(path)
             row['path'] = f'episodes/{case_id}'
-            if row['metrics'].get('metrics_version') != METRICS_VERSION:
+            current = LAB_METRICS_VERSION if row.get('observation_layout') == LAB_OBSERVATION_LAYOUT else METRICS_VERSION
+            if row['metrics'].get('metrics_version') != current:
                 row['metrics'] = recompute_metrics(root/'episodes'/case_id, row)
             rows.append(row)
         else:
@@ -603,12 +726,14 @@ def build_summary(root, *, recheck=None, elapsed_wall_s=None, status=None):
     controls = [row for row in rows if row['case']['split'] == 'control']
     # Anti-roll changes the target-floor contact on purpose, so those episodes cannot match the
     # recorded demonstration; they are counted separately instead of failing the identity check.
+    # A lab scene carries its own anti-roll setting, recorded and evaluated alike, so it is always compared.
     compared_rows = [row for row in rows if row.get('reference')]
-    reference_rows = [row for row in compared_rows if not (row.get('scene_variant') or {}).get('anti_roll')]
+    reference_rows = [row for row in compared_rows if row.get('observation_layout') == LAB_OBSERVATION_LAYOUT
+                      or not (row.get('scene_variant') or {}).get('anti_roll')]
     runs = [dict(path=row['path'], case_id=row['case']['case_id'], scene_id=row['case']['scene']['scene_id'],
                  split=row['case']['split'], family=row['case']['family'], part=row['case']['part'],
                  phrasing=row['case']['instruction']['phrasing'], instruction=dict(en=row['case']['instruction']['en'],
-                                                                                   zh=row['case']['instruction']['zh']),
+                                                                                   zh=row['case']['instruction'].get('zh')),
                  metrics=row['metrics'], outcome=dict(held_parts=row['outcome']['held_parts'],
                                                      contacted_parts=row['outcome']['contacted_parts'],
                                                      max_lift_m=row['outcome']['max_lift_m']),
@@ -684,13 +809,17 @@ def run_worker(root, case_ids, *, subdir='episodes', stop=lambda: False, log=pri
                 serial = sum(1 for _ in archive.glob(f'{subdir}-{case_id}-*'))
                 shutil.move(str(directory), archive/f'{subdir}-{case_id}-{serial}')
             # Extra scenes have no recorded demonstration to compare with.
+            case = lookup[case_id]
+            lab = getattr(case.scene, 'obstacle_joints', None) is not None
             recorded = (dataset/'episodes'/case_id/'manifest.json').is_file()
-            reference = Reference(dataset, case_id, export_index) if config['reference'] and recorded else None
+            reference = ((LabReference if lab else Reference)(dataset, case_id, export_index)
+                         if config['reference'] and recorded else None)
             try:
-                result = run_eval_episode(engine, lookup[case_id], policy, directory, language=config['language'],
+                result = run_eval_episode(engine, case, policy, directory, language=config['language'],
                                           horizon=config['horizon'], execute_steps=config['execute_steps'],
                                           keyframe_every=config['keyframe_every'], reference=reference,
-                                          anti_roll=scene['anti_roll'], appearance=appearance)
+                                          anti_roll=scene['anti_roll'], appearance=appearance,
+                                          parts=case.scene.part_table if lab else PART_TABLE)
             except Exception as error:
                 log(json.dumps(dict(event='episode_error', case_id=case_id, error=str(error),
                                     traceback=traceback.format_exc())))
@@ -711,13 +840,16 @@ def config_document(policy_spec_value, policy_description, dataset_root, plan, c
                     execute_steps, keyframe_every, reference, commit, scene_set='dataset', scene_set_sha256=None,
                     anti_roll=False, appearance=()):
     from .p5_variation import APPEARANCE_SEED
+    lab = bool(cases) and getattr(cases[0].scene, 'obstacle_joints', None) is not None
     return dict(schema=CONFIG_SCHEMA, policy_spec=policy_spec_value, policy=policy_description,
                 dataset=str(dataset_root), plan_sha256=plan['plan_sha256'], scene_set=scene_set,
                 scene_set_sha256=scene_set_sha256, anti_roll=anti_roll, appearance=list(appearance),
                 appearance_seed=APPEARANCE_SEED if appearance else None, splits=list(splits), language=language,
                 horizon=horizon, execute_steps=execute_steps, keyframe_every=keyframe_every, reference=reference,
-                case_ids=[case.case_id for case in cases], observation_layout=OBSERVATION_LAYOUT,
-                metrics_version=METRICS_VERSION, code_commit=commit, settle_reference_tick=SETTLE_TICKS - 1,
+                case_ids=[case.case_id for case in cases],
+                observation_layout=LAB_OBSERVATION_LAYOUT if lab else OBSERVATION_LAYOUT,
+                metrics_version=LAB_METRICS_VERSION if lab else METRICS_VERSION, code_commit=commit,
+                settle_reference_tick=SETTLE_TICKS - 1,
                 thresholds=dict(obstacle_moved_m=OBSTACLE_MOVED_M, disturb_rotation_deg=DISTURB_ROTATION_DEG,
                                 disturb_move_m=DISTURB_MOVE_M))
 
