@@ -25,7 +25,7 @@ class PlanTests(unittest.TestCase):
         counts = Counter(case.split for case in PLANNED)
         self.assertEqual(counts, {'train': 180, 'validation': 24, 'test_instance': 60})
         reserves = Counter(case.split for case in CASES if case.role == 'reserve')
-        self.assertEqual(reserves, {'train': 18, 'validation': 6, 'test_instance': 6})
+        self.assertEqual(reserves, {'train': 36, 'validation': 18, 'test_instance': 18})     # 20%, at least 3
         self.assertEqual(len(CONTROLS), 4)
         self.assertEqual(plan_document('a0')[0]['plan_sha256'], DOCUMENT['plan_sha256'])
         self.assertNotEqual(plan_document('a0', seed=1)[0]['plan_sha256'], DOCUMENT['plan_sha256'])
