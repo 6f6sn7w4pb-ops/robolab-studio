@@ -151,15 +151,23 @@ class LabObject:
     def rgba(self):
         raise NotImplementedError
 
+    def part_rgba(self, part):
+        """Colour of one part (default: the object's colour)."""
+        return self.rgba()
+
+    def part_density(self, part):
+        """Density of one part in kg/m^3 (default: the object's density)."""
+        return self.density
+
     def build(self, parent, body, pos, quat):
         """The MJCF body (free joint, every geom collides, group 1 like the other scene objects)."""
         element = ET.SubElement(parent, 'body', name=body, pos=fmt(pos), quat=fmt(quat))
         ET.SubElement(element, 'freejoint', name=body+'_joint')
-        color = fmt(self.rgba())
         for geom in self.geoms():
             ET.SubElement(element, 'geom', name=f'{body}_{geom.name}', type=geom.kind, group='1',
-                          size=fmt(geom.size), pos=fmt(geom.pos), quat=fmt(geom.quat), density=f'{self.density:.6g}',
-                          rgba=color, friction=FRICTION)
+                          size=fmt(geom.size), pos=fmt(geom.pos), quat=fmt(geom.quat),
+                          density=f'{self.part_density(geom.part):.6g}', rgba=fmt(self.part_rgba(geom.part)),
+                          friction=FRICTION)
         return element
 
 

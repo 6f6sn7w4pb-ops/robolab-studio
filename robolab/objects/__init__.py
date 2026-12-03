@@ -8,7 +8,11 @@ Each category is a frozen dataclass built from MuJoCo primitives (boxes, cylinde
 - `build(parent, body, pos, quat)`: the MJCF body with a free joint.
 """
 from .base import CATEGORY_CLASSES, OBJECT_BODY, OBJECT_SEED, GeomSpec, LabObject, object_from_description
+from .bottle import Bottle
 from .cup import Mug, Tumbler
+from .flashlight import Flashlight
+from .frying_pan import FryingPan
+from .hammer import Hammer
 
-__all__ = ['CATEGORY_CLASSES', 'OBJECT_BODY', 'OBJECT_SEED', 'GeomSpec', 'LabObject', 'Mug', 'Tumbler',
-           'object_from_description']
+__all__ = ['CATEGORY_CLASSES', 'OBJECT_BODY', 'OBJECT_SEED', 'Bottle', 'Flashlight', 'FryingPan', 'GeomSpec', 'Hammer',
+           'LabObject', 'Mug', 'Tumbler', 'object_from_description']
