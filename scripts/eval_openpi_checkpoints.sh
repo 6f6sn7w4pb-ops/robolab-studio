@@ -6,7 +6,8 @@
 #
 # Usage (openpi's location in OPENPI_ROOT; the simulation backend comes from scripts/runtime.sh):
 #   scripts/eval_openpi_checkpoints.sh RUN_DIR DATASET OUT_ROOT [SPLITS] [WORKERS] [PORT]
-#     RUN_DIR   outputs/openpi_checkpoints/pi05_robolab_lora/<exp>   (step directories such as 2000 ... 29999)
+#     RUN_DIR   outputs/openpi_checkpoints/<config>/<exp>   (step directories such as 2000 ... 29999; the parent
+#               directory names the training config: pi05_robolab_lora, pi05_robolab_lora_m2 or _m3)
 #     DATASET   outputs/lab_2k                                        (collected by scripts/build_lab_dataset.py)
 #     OUT_ROOT  outputs/<exp>_validation                              (one evaluation per step: OUT_ROOT/<step>)
 #     SPLITS    validation (default)    WORKERS 3 (default; inference is serialized on the GPU)    PORT 8000
@@ -24,6 +25,7 @@ SPLITS=${4:-validation}; WORKERS=${5:-3}; PORT=${6:-8000}
 RUN_DIR=$(realpath -e "$RUN_DIR") || exit 1
 DATASET=$(realpath -e "$DATASET") || exit 1
 OUT_ROOT=$(realpath -m "$OUT_ROOT")
+CONFIG=$(basename "$(dirname "$RUN_DIR")")     # openpi_robolab.py writes checkpoints to <base>/<config>/<exp>
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 : "${OPENPI_ROOT:?set OPENPI_ROOT to the openpi checkout (source the lab environment script first)}"
 cd "$ROOT"
@@ -47,13 +49,13 @@ if curl -sf "http://127.0.0.1:$PORT/health" > /dev/null 2>&1; then
 fi
 STEPS=$(find "$RUN_DIR" -mindepth 1 -maxdepth 1 -type d -regex '.*/[0-9]+' -printf '%f\n' | sort -n)
 [ -n "$STEPS" ] || { echo "no step directories under $RUN_DIR" >&2; exit 1; }
-echo "run $RUN_DIR steps $(echo $STEPS) dataset $DATASET splits $SPLITS workers $WORKERS"
+echo "run $RUN_DIR config $CONFIG steps $(echo $STEPS) dataset $DATASET splits $SPLITS workers $WORKERS"
 for STEP in $STEPS; do
   CKPT=$(cd "$RUN_DIR/$STEP" && pwd -P); OUT=$OUT_ROOT/$STEP   # physical path: /health reports it resolved
   if finalized "$OUT"; then echo "step $STEP: already evaluated"; continue; fi
   echo "== step $STEP $(date -u +%FT%TZ)"
   ( cd "$OPENPI_ROOT" && exec env -u VIRTUAL_ENV XLA_PYTHON_CLIENT_PREALLOCATE=false HF_HUB_OFFLINE=1 \
-      "$OPENPI_ROOT/.venv/bin/python" "$ROOT/scripts/serve_openpi_bridge.py" --config pi05_robolab_lora \
+      "$OPENPI_ROOT/.venv/bin/python" "$ROOT/scripts/serve_openpi_bridge.py" --config "$CONFIG" \
       --checkpoint "$CKPT" --port "$PORT" --request-log "$OUT_ROOT/$STEP.requests.jsonl" \
   ) > "$OUT_ROOT/$STEP.service.log" 2>&1 &
   SERVICE=$!

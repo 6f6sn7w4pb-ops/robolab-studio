@@ -35,6 +35,7 @@ after training, sampled GPU memory and utilization (nvidia-smi) and host RSS of 
 children (psutil), and the checkpoint size.
 """
 import argparse
+import dataclasses
 import json
 import logging
 import os
@@ -53,6 +54,12 @@ os.environ.setdefault('HF_HUB_OFFLINE', '1')      # the LeRobot dataset is local
 
 REPO_ID = 'robolab/p4d_v1_train'
 CONFIG_NAME = 'pi05_robolab_lora'
+# One config per compared model (LAB_MASTER_PLAN 14.3); M2 and M3 append a per-frame field of the same LeRobot
+# dataset to the action chunk (scripts/openpi_robolab_aux.py). Each config keeps its own norm stats and checkpoints.
+MODELS = {'m1': (CONFIG_NAME, ()),
+          'm2': ('pi05_robolab_lora_m2', ('expected_contact',)),
+          'm3': ('pi05_robolab_lora_m3', ('part_center',))}
+CONFIG_NAMES = {name: fields for name, fields in MODELS.values()}
 WARMUP_STEPS = 1_000                       # openpi's CosineDecaySchedule default (warm up to 2.5e-5)
 SAVE_INTERVAL = 1_000                      # openpi's default
 KEEP_PERIOD = 10_000                       # 14.2 rule 5: 30,000 steps keep 10,000, 20,000 and the last step
@@ -67,11 +74,15 @@ def make_config(*, batch_size=32, num_train_steps=300, exp_name='probe', repo_id
     """pi0.5 LoRA, following openpi's pi0_libero_low_mem_finetune plus pi05_libero's model settings.
 
     The schedule decays over decay_steps (default: the whole run). It is only built when training starts, so the
-    bridge can make this config with the defaults to serve a checkpoint (check the steps with schedule_steps)."""
+    bridge can make this config with the defaults to serve a checkpoint (check the steps with schedule_steps).
+    The config name chooses the model: M1 trains on the actions only, M2 and M3 also on their field (MODELS)."""
     from openpi.models import pi0_config
     from openpi.training import config as _config
     from openpi.training import optimizer as _optimizer
     from openpi.training import weight_loaders
+
+    if name not in CONFIG_NAMES:
+        raise SystemExit(f'unknown RoboLab config {name!r}; one of {sorted(CONFIG_NAMES)}')
 
     model = dict(pi05=True, action_horizon=10, discrete_state_input=False,
                  paligemma_variant='gemma_2b_lora', action_expert_variant='gemma_300m_lora')
@@ -79,8 +90,7 @@ def make_config(*, batch_size=32, num_train_steps=300, exp_name='probe', repo_id
         name=name,
         exp_name=exp_name,
         model=pi0_config.Pi0Config(**model),
-        data=_config.LeRobotLiberoDataConfig(repo_id=repo_id, base_config=_config.DataConfig(prompt_from_task=True),
-                                             extra_delta_transform=False),
+        data=data_config(repo_id, CONFIG_NAMES[name]),
         weight_loader=weight_loaders.CheckpointWeightLoader(BASE_WEIGHTS),
         freeze_filter=pi0_config.Pi0Config(**model).get_freeze_filter(),
         ema_decay=None,
@@ -98,6 +108,41 @@ def make_config(*, batch_size=32, num_train_steps=300, exp_name='probe', repo_id
         assets_base_dir=str(ASSETS_BASE),
         checkpoint_base_dir=str(CHECKPOINT_BASE),
     )
+
+
+def data_config(repo_id, fields=()):
+    """openpi's LIBERO data config; with fields, they also go through the repack stage and onto the actions.
+
+    The fields are read as chunks like the actions (action_sequence_keys) and AppendToActions concatenates them after
+    the 7 robot actions. Repack transforms only touch dataset samples, so inference is the same as for M1."""
+    from openpi import transforms as _transforms
+    from openpi.training import config as _config
+
+    base = _config.DataConfig(prompt_from_task=True)
+    if not fields:
+        return _config.LeRobotLiberoDataConfig(repo_id=repo_id, base_config=base, extra_delta_transform=False)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from openpi_robolab_aux import AUX_FIELDS, AppendToActions
+
+    unknown = set(fields)-set(AUX_FIELDS)
+    if unknown:
+        raise SystemExit(f'no auxiliary field {sorted(unknown)}; one of {sorted(AUX_FIELDS)}')
+
+    @dataclasses.dataclass(frozen=True)
+    class RoboLabAuxDataConfig(_config.LeRobotLiberoDataConfig):
+        aux_fields: tuple = ()
+
+        def create(self, assets_dirs, model_config):
+            created = super().create(assets_dirs, model_config)
+            mapping = {'observation/image': 'image', 'observation/wrist_image': 'wrist_image',
+                       'observation/state': 'state', 'actions': 'actions', 'prompt': 'prompt',
+                       **{field: field for field in self.aux_fields}}
+            repack = _transforms.Group(inputs=[_transforms.RepackTransform(mapping), AppendToActions(self.aux_fields)])
+            return dataclasses.replace(created, repack_transforms=repack,
+                                       action_sequence_keys=('actions', *self.aux_fields))
+
+    return RoboLabAuxDataConfig(repo_id=repo_id, base_config=base, extra_delta_transform=False,
+                                aux_fields=tuple(fields))
 
 
 def schedule_steps(steps, decay_steps=None, save_interval=SAVE_INTERVAL, keep_period=KEEP_PERIOD):
@@ -249,7 +294,7 @@ def append_run_record(config, record):
 
 def norm_stats(args):
     check_environment(args.repo_id)
-    config = register(make_config(repo_id=args.repo_id))
+    config = register(make_config(repo_id=args.repo_id, name=MODELS[args.model][0]))
     openpi_script('compute_norm_stats').main(config.name)
     print(json.dumps(dict(event='norm_stats', path=str(Path(config.assets_dirs)/config.data.repo_id))), flush=True)
 
@@ -258,7 +303,7 @@ def train(args):
     decay, keep = schedule_steps(args.steps, args.decay_steps, args.save_interval, args.keep_period)
     dataset = check_environment(args.repo_id)
     config = register(make_config(batch_size=args.batch_size, num_train_steps=args.steps, exp_name=args.exp_name,
-                                  repo_id=args.repo_id, seed=args.seed, decay_steps=decay,
+                                  repo_id=args.repo_id, name=MODELS[args.model][0], seed=args.seed, decay_steps=decay,
                                   save_interval=args.save_interval, keep_period=keep, log_interval=args.log_interval,
                                   resume=args.resume, overwrite=args.overwrite))
     norm = Path(config.assets_dirs)/config.data.repo_id/'norm_stats.json'
@@ -270,6 +315,7 @@ def train(args):
     schedule = config.lr_schedule
     record = append_run_record(config, dict(
         event='start', argv=sys.argv[1:], code=code_version(), dataset=str(dataset), repo_id=config.data.repo_id,
+        model=args.model, aux_fields=list(CONFIG_NAMES[config.name]),
         norm_stats=str(norm), norm_stats_sha256=file_sha256(norm), batch_size=config.batch_size,
         num_train_steps=config.num_train_steps, seed=config.seed, warmup_steps=schedule.warmup_steps,
         peak_lr=schedule.peak_lr, decay_steps=schedule.decay_steps, decay_lr=schedule.decay_lr,
@@ -346,6 +392,8 @@ def build_parser():
     cmd = sub.add_parser('train', help='LoRA training through openpi scripts/train.py main(config)')
     for command in (stats, cmd):
         command.add_argument('--repo-id', default=REPO_ID, help='LeRobot dataset under $HF_LEROBOT_HOME')
+        command.add_argument('--model', choices=sorted(MODELS), default='m1',
+                             help='m1: actions only; m2: plus the expected contact points; m3: plus the part centre')
     cmd.add_argument('--batch-size', type=int, required=True)
     cmd.add_argument('--steps', type=int, required=True)
     cmd.add_argument('--exp-name', required=True)
