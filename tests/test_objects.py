@@ -4,7 +4,9 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from robolab.objects import CATEGORY_CLASSES, OBJECT_BODY, Mug, Tumbler, object_from_description
+from robolab.objects import (CATEGORY_CLASSES, OBJECT_BODY, Bottle, Flashlight, FryingPan, Hammer, Mug, Tumbler,
+                             object_from_description)
+from robolab.objects.shapes import octagon_prism
 from robolab.objects.base import quat_matrix
 from robolab.objects.cup import BOTTOM_LIFT_M, RIM_HEIGHT_M, ring_handle
 from robolab.objects.rest import rest_placement
@@ -24,8 +26,8 @@ def z_range(geoms):
 
 class SamplingTests(unittest.TestCase):
     def test_registry_reproducibility_and_round_trip(self):
-        self.assertEqual(set(CATEGORY_CLASSES), {'mug', 'tumbler'})
-        for cls in (Mug, Tumbler):
+        self.assertEqual(set(CATEGORY_CLASSES), {'mug', 'tumbler', 'bottle', 'hammer', 'frying_pan', 'flashlight'})
+        for cls in CATEGORY_CLASSES.values():
             first = cls.sample(f'{cls.category}/7')
             self.assertEqual(first, cls.sample(f'{cls.category}/7'))
             self.assertNotEqual(first, cls.sample(f'{cls.category}/8'))
@@ -106,6 +108,77 @@ class PhysicalConstraintTests(unittest.TestCase):
         for (_, end), (start, _) in zip(ends, ends[1:]):
             np.testing.assert_allclose(end, start, atol=1e-12)
         self.assertAlmostEqual(ends[0][0][0]-mug.handle_bar_m/2, mug.outer_diameter_m/2-mug.wall_m, places=12)
+
+
+def extent(target, part):
+    boxes = [geom.aabb() for geom in target.geoms() if geom.part == part]
+    return np.min([low for low, _ in boxes], axis=0), np.max([high for _, high in boxes], axis=0)
+
+
+class A3CategoryTests(unittest.TestCase):
+    def test_part_tables(self):
+        expected = {Bottle: ['cap', 'neck', 'body'], Hammer: ['handle', 'head'], FryingPan: ['handle', 'other'],
+                    Flashlight: ['head', 'handle']}
+        for cls, types in expected.items():
+            for target in samples(cls)[:20]:
+                table = target.part_table()
+                self.assertEqual([part.part_type for part in table.parts], types)
+                self.assertEqual(sum(len(part.geoms) for part in table.parts), len(target.geoms()))
+                self.assertAlmostEqual(target.bounds()[0][2], 0., places=12)          # resting on the table
+        self.assertEqual(FryingPan().part_table().askable_types(), ('handle',))     # the pan is never asked for
+
+    def test_bottles(self):
+        for bottle in samples(Bottle):
+            self.assertTrue(.050 <= bottle.body_diameter_m <= .070 and .160 <= bottle.height_m <= .220)
+            self.assertTrue(.025 <= bottle.neck_diameter_m <= .035)
+            geoms = {geom.name: geom for geom in bottle.geoms()}
+            feet = [geom for name, geom in geoms.items() if name.startswith('foot')]
+            self.assertEqual(len(feet), 12)
+            self.assertAlmostEqual(z_range(feet)[0], 0., places=12)
+            self.assertAlmostEqual(geoms['body'].aabb()[0][2], .001, places=12)   # the cylinder floats on its feet
+            self.assertAlmostEqual(z_range(list(geoms.values()))[1], bottle.height_m, places=12)
+            _, neck_bottom, cap_bottom = bottle.levels()
+            self.assertAlmostEqual(cap_bottom-neck_bottom, bottle.neck_length_m, places=12)
+            self.assertGreater(bottle.levels()[0], .055)                               # a real body under the shoulder
+            for part in ('body', 'neck', 'cap'):
+                low, high = extent(bottle, part)
+                self.assertLessEqual(high[0]-low[0], .07+1e-9)
+        bottle = Bottle(cap_color='red', color='sky')
+        self.assertNotEqual(bottle.part_rgba('cap'), bottle.part_rgba('body'))
+
+    def test_hammers(self):
+        for hammer in samples(Hammer):
+            self.assertTrue(.030 <= hammer.handle_across_m <= .035 and .180 <= hammer.handle_length_m <= .250)
+            self.assertGreaterEqual(hammer.head_height_m, hammer.handle_across_m)
+            self.assertTrue(.090 <= hammer.head_length_m <= .120 and .030 <= hammer.head_width_m <= .040)
+            low, high = extent(hammer, 'handle')
+            self.assertAlmostEqual(high[2]-low[2], hammer.handle_across_m, places=9)
+            self.assertGreaterEqual(low[2], -1e-12)
+        self.assertEqual(Hammer(head_density=3000.).part_density('head'), 3000.)
+
+    def test_frying_pans(self):
+        for pan in samples(FryingPan):
+            self.assertTrue(.160 <= pan.diameter_m <= .220 and .035 <= pan.wall_height_m <= .050)
+            walls = [geom for geom in pan.geoms() if geom.name.startswith('wall')]
+            floor = [geom for geom in pan.geoms() if geom.name == 'floor']
+            self.assertAlmostEqual(z_range(walls)[0], 0., places=12)
+            self.assertAlmostEqual(z_range(floor)[0], .001, places=12)
+            low, high = extent(pan, 'handle')
+            self.assertGreater(low[2], 0.)                                             # the handle is off the table
+            self.assertLessEqual(pan.handle_width_m, .07)
+
+    def test_flashlights_and_octagons(self):
+        for light in samples(Flashlight):
+            self.assertTrue(.045 <= light.head_across_m <= .060 and .030 <= light.body_across_m <= .035)
+            low, high = extent(light, 'head')
+            self.assertAlmostEqual(high[2]-low[2], light.head_across_m, places=9)
+            low, high = extent(light, 'handle')
+            self.assertAlmostEqual(high[1]-low[1], light.body_across_m, places=9)     # a face down means faces on the sides too
+        for geom in octagon_prism('o', 'p', 0., .1, .04, .003, .02):
+            normal = np.asarray(geom.pos[1:])-[0., .02]
+            normal /= np.linalg.norm(normal)
+            outer = np.asarray(geom.pos[1:])-[0., .02]+normal*geom.size[2]
+            self.assertAlmostEqual(float(np.linalg.norm(outer)), .02, places=12)      # outer faces at across/2
 
 
 class BuildTests(unittest.TestCase):

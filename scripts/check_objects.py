@@ -22,6 +22,11 @@ GATE = .99
 CLOSE_UPS = 8
 CAMERA_VIEWS = 4
 TILE = (360, 270)
+# (azimuth from the object's +x axis, elevation) of the close-up camera, in order of preference: first the
+# three-quarter view of the side the handle (+x) points to, from its left then its right, then steeper, from
+# behind, along the handle, and from above.
+VIEWS = ((240., -25.), (120., -25.), (240., -45.), (120., -45.), (300., -30.), (60., -30.), (180., -35.), (0., -35.),
+         (240., -70.))
 
 _engine = None
 _renderer = None
@@ -36,9 +41,41 @@ def _setup():
     sys.path.insert(0, str(LIBERO_ROOT))
 
 
-def _close_up(engine, yaw_deg):
-    """Three-quarter view from the handle's left side, 30 cm away."""
+def _blocked(engine, target, look, distance, azimuth, elevation):
+    """How many of nine points of the object (its box's centre and corners pulled 20 % in) something other than
+    the object hides from a camera at (azimuth, elevation). Hidden geoms (group 0, the collision shapes) don't
+    count."""
+    import math
     import mujoco
+    import numpy as np
+    from robolab.objects import OBJECT_BODY
+
+    model, data = engine.model, engine.data
+    body = model.body(OBJECT_BODY).id
+    rotation = data.xmat[body].reshape(3, 3)
+    low, high = target.bounds()
+    centre = (low+high)/2
+    corners = [centre+.8*(np.array(corner)-centre) for corner in np.array(np.meshgrid(*zip(low, high))).T.reshape(-1, 3)]
+    az, el = math.radians(azimuth), math.radians(elevation)
+    camera = look-distance*np.array([math.cos(el)*math.cos(az), math.cos(el)*math.sin(az), math.sin(el)])
+    groups = np.array([0, 1, 1, 1, 1, 1], dtype=np.uint8)
+    hit = np.array([-1], dtype=np.int32)
+    blocked = 0
+    for point in [centre]+corners:
+        world = data.xpos[body]+rotation @ point
+        fraction = mujoco.mj_ray(model, data, camera, world-camera, groups, 1, -1, hit)
+        blocked += bool(hit[0] >= 0 and 0 <= fraction < .999 and model.geom_bodyid[hit[0]] != body)
+    return blocked
+
+
+def _close_up(engine, target):
+    """Three-quarter view, far enough to show all of the object, with the engine's render options (collision
+    geoms hidden, as in the dataset's pictures). The first view in VIEWS with nothing in front of the object is
+    used (near the robot its table, 15 cm higher than the object table, hides the object's near side), else the
+    least hidden."""
+    import math
+    import mujoco
+    import numpy as np
     from robolab.objects import OBJECT_BODY
 
     global _renderer
@@ -46,9 +83,20 @@ def _close_up(engine, yaw_deg):
         _renderer = (engine.model, mujoco.Renderer(engine.model, TILE[1], TILE[0]))
     renderer = _renderer[1]
     camera = mujoco.MjvCamera()
-    camera.lookat[:] = engine.data.xpos[engine.model.body(OBJECT_BODY).id]+[0., 0., .045]
-    camera.distance, camera.azimuth, camera.elevation = .30, yaw_deg+240., -25.
-    renderer.update_scene(engine.data, camera)
+    body = engine.model.body(OBJECT_BODY).id
+    rotation = engine.data.xmat[body].reshape(3, 3)
+    yaw = math.degrees(math.atan2(rotation[1, 0], rotation[0, 0]))
+    low, high = target.bounds()
+    camera.lookat[:] = engine.data.xpos[body]+rotation @ ((low+high)/2)
+    camera.distance = max(.30, 1.3*float(np.max(high-low)))
+    views = [(yaw+azimuth, elevation) for azimuth, elevation in VIEWS]
+    blocked = []
+    for view in views:
+        blocked.append(_blocked(engine, target, camera.lookat.copy(), camera.distance, *view))
+        if not blocked[-1]:
+            break
+    camera.azimuth, camera.elevation = views[blocked.index(min(blocked))]
+    renderer.update_scene(engine.data, camera, engine.options)
     return renderer.render()
 
 
@@ -72,13 +120,15 @@ def check_instance(task):
     osc, _ = load_eval_scene(_engine, scene)
     scene.part_table.check_model(_engine.model)
     body = _engine.model.body(scene.part_table.body).id
-    row = dict(key=key, object=target.describe(), x_from_base_m=x, y_m=y, yaw_deg=yaw,
+    low, high = target.bounds()
+    row = dict(key=key, object=target.describe(), size_cm=[round(float(v)*100, 1) for v in high-low],
+               x_from_base_m=x, y_m=y, yaw_deg=yaw,
                mass_kg=round(float(_engine.model.body_subtreemass[body]), 4))
     result = rest_check(_engine, osc)
     row.update(move_mm=round(result['move_m']*1000, 4), turn_deg=round(result['turn_deg'], 4),
                sink_mm=round((scene.layout.object_table_height-result['settled_z_m'])*1000, 3), at_rest=result['at_rest'])
     if index < CLOSE_UPS:
-        Image.fromarray(_close_up(_engine, yaw)).save(out/'close_up'/f'{index:03d}.png')
+        Image.fromarray(_close_up(_engine, target)).save(out/'close_up'/f'{index:03d}.png')
     if index < CAMERA_VIEWS:
         Image.fromarray(_engine.camera_rgb(_engine.data)['agentview']).save(out/'camera'/f'{index:03d}.png')
     return row
@@ -97,7 +147,8 @@ def sheet(out, category, rows, path):
         x, y = (i % 4)*TILE[0], (i//4)*TILE[1]
         canvas.paste(tile, (x, y))
         o = rows[i]['object']
-        text = f"{rows[i]['key']}  D {o['outer_diameter_m']*100:.1f} cm  H {o['height_m']*100:.1f} cm"
+        size = rows[i]['size_cm']
+        text = f"{rows[i]['key']}  {size[0]:.1f} x {size[1]:.1f} x {size[2]:.1f} cm"
         if 'handle_style' in o:
             text += f"  {o['handle_style']} handle"
         draw.text((x+6, y+6), text, fill='black')
