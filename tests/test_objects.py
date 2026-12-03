@@ -4,8 +4,8 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from robolab.objects import (CATEGORY_CLASSES, OBJECT_BODY, Bottle, Flashlight, FryingPan, Hammer, Mug, Tumbler,
-                             object_from_description)
+from robolab.objects import (CATEGORY_CLASSES, OBJECT_BODY, Bottle, Dumbbell, Flashlight, FryingPan, Hammer, Mug,
+                             Saucepan, SprayCan, Tumbler, object_from_description)
 from robolab.objects.shapes import octagon_prism
 from robolab.objects.base import quat_matrix
 from robolab.objects.cup import BOTTOM_LIFT_M, RIM_HEIGHT_M, ring_handle
@@ -26,7 +26,8 @@ def z_range(geoms):
 
 class SamplingTests(unittest.TestCase):
     def test_registry_reproducibility_and_round_trip(self):
-        self.assertEqual(set(CATEGORY_CLASSES), {'mug', 'tumbler', 'bottle', 'hammer', 'frying_pan', 'flashlight'})
+        self.assertEqual(set(CATEGORY_CLASSES), {'mug', 'tumbler', 'bottle', 'hammer', 'frying_pan', 'flashlight',
+                                                 'spray_can', 'saucepan', 'dumbbell'})
         for cls in CATEGORY_CLASSES.values():
             first = cls.sample(f'{cls.category}/7')
             self.assertEqual(first, cls.sample(f'{cls.category}/7'))
@@ -179,6 +180,69 @@ class A3CategoryTests(unittest.TestCase):
             normal /= np.linalg.norm(normal)
             outer = np.asarray(geom.pos[1:])-[0., .02]+normal*geom.size[2]
             self.assertAlmostEqual(float(np.linalg.norm(outer)), .02, places=12)      # outer faces at across/2
+
+
+class A4CategoryTests(unittest.TestCase):
+    """The held-out categories (design 3.4): spray can, saucepan, dumbbell."""
+
+    def test_part_tables(self):
+        expected = {SprayCan: ['cap', 'body'], Saucepan: ['handle', 'other'], Dumbbell: ['handle', 'other']}
+        for cls, types in expected.items():
+            for target in samples(cls)[:20]:
+                table = target.part_table()
+                self.assertEqual([part.part_type for part in table.parts], types)
+                self.assertEqual(sum(len(part.geoms) for part in table.parts), len(target.geoms()))
+                self.assertAlmostEqual(target.bounds()[0][2], 0., places=12)          # resting on the table
+        self.assertEqual(SprayCan().part_table().askable_types(), ('cap', 'body'))
+        self.assertEqual(Saucepan().part_table().askable_types(), ('handle',))
+        self.assertEqual(Dumbbell().part_table().askable_types(), ('handle',))
+
+    def test_spray_cans(self):
+        for can in samples(SprayCan):
+            self.assertTrue(.050 <= can.diameter_m <= .065 and .140 <= can.height_m <= .200)
+            self.assertTrue(.030 <= can.cap_height_m <= .045 and 0. <= can.cap_inset_m <= .002)
+            geoms = {geom.name: geom for geom in can.geoms()}
+            walls = [geom for name, geom in geoms.items() if name.startswith('body_')]
+            self.assertEqual(len(walls), 24)
+            self.assertAlmostEqual(z_range(walls)[0], 0., places=12)                    # the wall stands on the table
+            self.assertAlmostEqual(geoms['floor'].aabb()[0][2], .001, places=12)        # the floor floats
+            self.assertAlmostEqual(z_range(list(geoms.values()))[1], can.height_m, places=12)
+            body_low, body_high = extent(can, 'body')
+            cap_low, cap_high = extent(can, 'cap')
+            self.assertAlmostEqual(cap_low[2], can.height_m-can.cap_height_m, places=12)
+            self.assertLessEqual(cap_high[0]-cap_low[0], body_high[0]-body_low[0]+1e-12)   # the cap is no wider
+            self.assertLessEqual(body_high[0]-body_low[0], MAX_GRASP_WIDTH_M)
+        can = SprayCan(color='red', cap_color='white')
+        self.assertNotEqual(can.part_rgba('cap'), can.part_rgba('body'))
+
+    def test_saucepans(self):
+        for pan in samples(Saucepan):
+            self.assertTrue(.150 <= pan.diameter_m <= .200 and .080 <= pan.wall_height_m <= .100)
+            self.assertTrue(.180 <= pan.handle_length_m <= .240 and .005 <= pan.handle_drop_m <= .020)
+            walls = [geom for geom in pan.geoms() if geom.name.startswith('wall')]
+            self.assertAlmostEqual(z_range(walls)[0], 0., places=12)
+            low, high = extent(pan, 'handle')
+            self.assertGreater(low[2], .025)                                            # well off the table
+            (_, z0), _ = pan.handle_axis()
+            self.assertAlmostEqual(z0+pan.handle_height_m/2, pan.wall_height_m-pan.handle_drop_m, places=12)
+            self.assertLessEqual(pan.handle_width_m, MAX_GRASP_WIDTH_M)
+            centre = pan.centre_of_mass()
+            self.assertLess(float(np.hypot(centre[0], centre[1])), .8*pan.diameter_m/2)   # it cannot tip onto the handle
+        self.assertIs(CATEGORY_CLASSES['saucepan'], Saucepan)
+        self.assertIs(CATEGORY_CLASSES['frying_pan'], FryingPan)                  # subclassing kept the frying pan
+
+    def test_dumbbells(self):
+        for bell in samples(Dumbbell):
+            self.assertTrue(.030 <= bell.grip_across_m <= .035 and .100 <= bell.grip_length_m <= .140)
+            self.assertTrue(.070 <= bell.weight_across_m <= .090 and .030 <= bell.weight_length_m <= .050)
+            grip_low, grip_high = extent(bell, 'handle')
+            self.assertAlmostEqual(grip_high[2]-grip_low[2], bell.grip_across_m, places=9)
+            self.assertAlmostEqual(grip_high[1]-grip_low[1], bell.grip_across_m, places=9)  # faces on the sides
+            self.assertGreater(grip_low[2], .015)                                       # the grip is off the table
+            low, high = extent(bell, 'weights')
+            self.assertAlmostEqual(low[2], 0., places=12)
+            self.assertAlmostEqual(high[0]-low[0], bell.grip_length_m+2*bell.weight_length_m, places=12)
+            self.assertTrue(np.allclose(bell.centre_of_mass()[:2], 0., atol=1e-12))     # symmetric
 
 
 class BuildTests(unittest.TestCase):
