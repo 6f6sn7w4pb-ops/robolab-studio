@@ -60,7 +60,7 @@ def run_case(task):
         _engine = Engine()
     key = f'teacher/{category}/{part}/{index}'
     scene = sample_object_scene(key, category, 'check')
-    noun = {'mug': 'mug', 'tumbler': 'cup'}.get(category, category)
+    noun = {'mug': 'mug', 'tumbler': 'cup'}.get(category, category.replace('_', ' '))
     case = ObjectCase(key.replace('/', '-'), scene, part, f'Grasp the {part} of the {noun} and lift it.')
     policy = GraspTeacherPolicy()
     directory = out/category/part/f'{index:03d}'

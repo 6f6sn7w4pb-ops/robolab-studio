@@ -57,6 +57,12 @@ SLOW_SPEED_M_S = .08                    # the descent and the lift
 TURN_RAD_S = .8
 MIN_MOVE_S = .8
 ARRIVE_S = .4                           # each move ends with the target held still for the controller
+# Parametric objects (A3b): before closing, hold the grasp until the gripper is this close to it, at most
+# MAX_ARRIVAL_WAIT_S. Near the robot a low grasp puts the wrist near its singularity (joint 6 near pi) and
+# the gripper drifts up to 25 mm towards the base before the controller recovers; thin parts (a bottle's
+# cap or neck) were pushed over by a finger closing that far off.
+ARRIVAL_TOLERANCE_M = .003
+MAX_ARRIVAL_WAIT_S = 2.
 MAX_TICKS = 300                         # design decision 3
 
 TEACHER_SEED = 20261130
@@ -210,6 +216,7 @@ class Plan:
     correction: dict = None
     settle_ticks: int = int(round(SETTLE_S/PERIOD_S))
     checks: dict = field(default_factory=dict)
+    arrival_wait: bool = False      # hold the grasp until the gripper arrives before closing (objects)
 
     @property
     def ticks(self):
@@ -220,9 +227,12 @@ class Plan:
         for move in self.moves:
             schedule.append(dict(name=move.name, start_tick=start, ticks=move.ticks, correction=move.correction))
             start += move.ticks
-        return dict(candidate=asdict(self.candidate), score=round(self.score, 6), ticks=self.ticks,
-                    candidates_checked=self.candidates_checked, rejected=self.rejected, correction=self.correction,
-                    checks=self.checks, schedule=schedule)
+        result = dict(candidate=asdict(self.candidate), score=round(self.score, 6), ticks=self.ticks,
+                      candidates_checked=self.candidates_checked, rejected=self.rejected, correction=self.correction,
+                      checks=self.checks, schedule=schedule)
+        if self.arrival_wait:           # absent for the stepped bar, whose plan records stay as they were
+            result['arrival_wait'] = dict(tolerance_m=ARRIVAL_TOLERANCE_M, max_s=MAX_ARRIVAL_WAIT_S)
+        return result
 
 
 class PlanningFailed(ValueError):
@@ -466,10 +476,11 @@ def plan_grasp(engine, part_type, parts, *, key='', correction_share=CORRECTION_
         moves, correction = insert_correction(moves, correction, checker, seed_joints, current_position,
                                               current_rotation)
     plan = Plan(candidate, score, moves, len(candidates), rejected, correction,
-                checks=dict(joint_margin_rad=round(margin, 4), safe_z_m=round(float(safe_z), 4)))
+                checks=dict(joint_margin_rad=round(margin, 4), safe_z_m=round(float(safe_z), 4)),
+                arrival_wait=target is not None)
     if plan.ticks > max_ticks:
         plan = Plan(candidate, score, compress(moves, max_ticks-plan.settle_ticks), len(candidates), rejected,
-                    correction, checks=plan.checks)
+                    correction, checks=plan.checks, arrival_wait=plan.arrival_wait)
         if plan.ticks > max_ticks:
             raise PlanningFailed('grasp does not fit the episode length', {'too_long': 1}, len(candidates))
     return plan
@@ -620,6 +631,8 @@ class GraspTeacherPolicy:
                       note='generic rule teacher; reads simulator geometry; harness reference, not a learned policy')
         if self.plan is not None:
             result['plan'] = self.plan.describe()
+            if self.plan.arrival_wait:
+                result['plan']['arrival_wait']['waited_ticks'] = self.waited
         if self.failure is not None:
             result['planning_failure'] = self.failure
         return result
@@ -630,6 +643,7 @@ class GraspTeacherPolicy:
         self.log = []
         self.commands = self._commands()
         self.gripper = -1.
+        self.waited = 0
 
     def _commands(self):
         context = self.context
@@ -644,8 +658,17 @@ class GraspTeacherPolicy:
         except PlanningFailed as error:
             self.failure = dict(message=str(error), rejected=error.rejected, candidates_checked=error.checked)
             return
-        for move in self.plan.moves:
+        for index, move in enumerate(self.plan.moves):
             site = engine.robot.site
+            if move.name == 'close' and self.plan.arrival_wait:
+                goal = np.asarray(move.position, float)
+                spare = self.max_ticks-len(self.log)-sum(later.ticks for later in self.plan.moves[index:])
+                for _ in range(max(0, min(int(round(MAX_ARRIVAL_WAIT_S/PERIOD_S)), spare))):
+                    if np.linalg.norm(engine.data.site_xpos[site]-goal) <= ARRIVAL_TOLERANCE_M:
+                        break
+                    self.waited += 1
+                    self.log.append(('arrival_wait', False))
+                    yield goal, move.target_rotation, True
             start = engine.data.site_xpos[site].copy()
             start_rotation = engine.data.site_xmat[site].reshape(3, 3).copy()
             goal, rotation = np.asarray(move.position, float), move.target_rotation

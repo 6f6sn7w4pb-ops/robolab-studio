@@ -7,9 +7,10 @@ import numpy as np
 from robolab.lab_sampling import (OBJECT_KEEP_OUT_M, _View, _lift, _on_table, object_corners, object_keep_out_clearance,
                                   sample_object_scene)
 from robolab.lab_scene import LAB_BASE_XY
-from robolab.objects import Mug, Tumbler
-from robolab.objects.base import FINGERTIP_BELOW_SITE_M, PAD_ABOVE_SITE_M, PAD_BELOW_SITE_M
-from robolab.objects.cup import PAD_MARGIN_M, RIM_HEIGHT_M, RIM_OUTWARD_M, RIM_PAD_CENTRE_BELOW_TOP_M, TABLE_GAP_M
+from robolab.objects import Bottle, Flashlight, FryingPan, Hammer, Mug, Tumbler
+from robolab.objects.base import (FINGER_HALF_WIDTH_M, FINGERTIP_BELOW_SITE_M, PAD_ABOVE_SITE_M, PAD_BELOW_SITE_M,
+                                  PAD_HALF_WIDTH_M, PAD_MARGIN_M, TABLE_GAP_M)
+from robolab.objects.cup import RIM_HEIGHT_M, RIM_OUTWARD_M, RIM_PAD_CENTRE_BELOW_TOP_M
 
 CUPS = [Mug.sample(f'mug/{i}') for i in range(60)]+[Tumbler.sample(f'tumbler/{i}') for i in range(60)]
 MUGS = [cup for cup in CUPS if isinstance(cup, Mug)]
@@ -74,6 +75,133 @@ class CupGraspTests(unittest.TestCase):
                 self.assertTrue(option.geom.startswith('handle_'))
         self.assertEqual(Tumbler().grasp_options('handle'), [])
         self.assertEqual(Mug().grasp_options('bottom'), [])
+
+
+def tipped_z(x, z, pivot_x, pitch):
+    """Height above the table of object point (x, z) once tipped by `pitch` (far end down) about pivot_x."""
+    return z*math.cos(pitch)-(x-pivot_x)*math.sin(pitch)
+
+
+class A3GraspTests(unittest.TestCase):
+    """Bottles, hammers, frying pans and flashlights (design 3.4.1, A3b)."""
+    GAP = .005 - 1e-9                     # fingers to a wider neighbouring part
+
+    def check_common(self, option, part, closing, width):
+        self.assertEqual(option.part, part)
+        self.assertEqual(tuple(option.closing), closing)
+        self.assertAlmostEqual(option.width_m, width)
+
+    def test_bottles_ask_the_cap_and_the_neck(self):
+        for i in range(100):
+            bottle = Bottle.sample(f'bottle/{i}')
+            self.assertEqual(bottle.part_table().askable_types(), ('cap', 'neck'))
+            self.assertEqual(bottle.grasp_options('body'), [])
+            self.assertLessEqual(bottle.cap_extra_m, .002)           # overhang <= 1 mm: the fingers clear it
+            _, foot, cap_bottom = bottle.levels()
+            caps, necks = bottle.grasp_options('cap'), bottle.grasp_options('neck')
+            self.assertEqual((len(caps), len(necks)), (6, 6))
+            directions = {round(math.degrees(math.atan2(o.closing[1], o.closing[0]))) for o in caps}
+            self.assertEqual(directions, {0, 30, 60, 90, 120, 150})
+            for option in caps:
+                self.check_common(option, 'cap', option.closing, bottle.neck_diameter_m+bottle.cap_extra_m)
+                low, high = pads(option)
+                self.assertTrue(cap_bottom+PAD_MARGIN_M-1e-12 <= low and high <= bottle.height_m-PAD_MARGIN_M+1e-12)
+            for option in necks:
+                self.check_common(option, 'neck', option.closing, bottle.neck_diameter_m)
+                low, high = pads(option)
+                self.assertTrue(foot+PAD_MARGIN_M-1e-12 <= low and high <= cap_bottom-PAD_MARGIN_M+1e-12)
+                self.assertGreaterEqual(option.position[2]-FINGERTIP_BELOW_SITE_M, foot+.003-1e-12)
+
+    def test_hammers(self):
+        for i in range(100):
+            hammer = Hammer.sample(f'hammer/{i}')
+            start, end = hammer.handle_span()
+            axis, across, pitch = hammer.head_height_m/2, hammer.handle_across_m, hammer.rest_pitch()
+            com = hammer.centre_of_mass()[0]
+            handles = hammer.grasp_options('handle')
+            self.assertTrue(handles)
+            distances = [abs(option.position[0]-com) for option in handles]
+            self.assertEqual(distances, sorted(distances))            # nearest the centre of mass first
+            self.assertEqual([option.preference for option in handles], sorted(option.preference for option in handles))
+            for option in handles:
+                x, _, z = option.position
+                self.check_common(option, 'handle', (0., 1., 0.), across)
+                self.assertGreaterEqual(x-FINGER_HALF_WIDTH_M-start, self.GAP)            # clear of the head
+                self.assertLessEqual(x+PAD_HALF_WIDTH_M+PAD_MARGIN_M, end+1e-12)
+                low, high = pads(option)
+                self.assertTrue(axis-across/2 <= low and high <= axis+across/2)
+                self.assertGreaterEqual(tipped_z(x, z, start, pitch)-FINGERTIP_BELOW_SITE_M, TABLE_GAP_M-1e-9)
+            heads = hammer.grasp_options('head')
+            self.assertTrue(2 <= len(heads) <= 6 and len(heads) % 2 == 0)
+            for first, second in zip(heads[::2], heads[1::2]):               # mirrored pairs, nearest the handle first
+                self.assertAlmostEqual(first.position[1], -second.position[1])
+                self.assertEqual(first.preference, second.preference)
+            sides = [abs(option.position[1]) for option in heads]
+            self.assertEqual(sides, sorted(sides))
+            self.assertAlmostEqual(sides[0], across/2+FINGER_HALF_WIDTH_M+.005)
+            for option in heads:
+                y = abs(option.position[1])
+                self.check_common(option, 'head', (1., 0., 0.), hammer.head_width_m)
+                self.assertGreaterEqual(y-FINGER_HALF_WIDTH_M-across/2, self.GAP)          # beside the handle
+                self.assertLessEqual(y+PAD_HALF_WIDTH_M+PAD_MARGIN_M, hammer.head_length_m/2+1e-12)
+                low, high = pads(option)
+                self.assertTrue(0. <= low and high <= hammer.head_height_m)
+                self.assertGreaterEqual(option.position[2]-FINGERTIP_BELOW_SITE_M, TABLE_GAP_M-1e-12)
+
+    def test_frying_pans(self):
+        for i in range(100):
+            pan = FryingPan.sample(f'frying_pan/{i}')
+            (x0, z0), (dx, dz) = pan.handle_axis()
+            options = pan.grasp_options('handle')
+            self.assertTrue(options)
+            self.assertEqual(pan.grasp_options('pan'), [])
+            xs = [option.position[0] for option in options]
+            self.assertEqual(xs, sorted(xs))                               # nearest the pan first
+            for option in options:
+                x, _, z = option.position
+                self.check_common(option, 'handle', (0., 1., 0.), pan.handle_width_m)
+                self.assertGreaterEqual(x-FINGER_HALF_WIDTH_M-pan.diameter_m/2, self.GAP)  # outside the wall
+                s_along = (x-x0)/dx
+                self.assertLessEqual(s_along+(PAD_HALF_WIDTH_M+PAD_MARGIN_M)/dx, pan.handle_length_m+1e-12)
+                centre, half = z0+dz*s_along, pan.handle_height_m/2/dx-PAD_HALF_WIDTH_M*dz/dx
+                low, high = pads(option)
+                self.assertTrue(centre-half-1e-12 <= low and high <= centre+half+1e-12)
+                self.assertGreaterEqual(z-FINGERTIP_BELOW_SITE_M, TABLE_GAP_M-1e-12)
+
+    def test_flashlights(self):
+        for i in range(100):
+            light = Flashlight.sample(f'flashlight/{i}')
+            pivot, tail, pitch = light.head_length_m, light.tail_x(), light.rest_pitch()
+            axis = light.head_across_m/2
+            self.assertGreater(pitch, 0.)                                  # rests tipped onto its tail
+            heads = light.grasp_options('head')
+            self.assertAlmostEqual(heads[0].position[0], light.head_length_m/2)       # the middle first
+            self.assertEqual(heads[0].preference, 0.)
+            for head in heads:
+                self.check_common(head, 'head', (0., 1., 0.), light.head_across_m)
+                self.assertTrue(PAD_HALF_WIDTH_M+PAD_MARGIN_M-1e-12 <= head.position[0]
+                                <= light.head_length_m-PAD_HALF_WIDTH_M-PAD_MARGIN_M+1e-12)
+            com = light.centre_of_mass()[0]
+            tubes = light.grasp_options('handle')
+            self.assertTrue(tubes)
+            distances = [abs(option.position[0]-com) for option in tubes]
+            self.assertEqual(distances, sorted(distances))
+            for option in tubes:
+                x, _, z = option.position
+                self.check_common(option, 'handle', (0., 1., 0.), light.body_across_m)
+                self.assertGreaterEqual(x-FINGER_HALF_WIDTH_M-pivot, self.GAP)             # clear of the head
+                self.assertLessEqual(x+PAD_HALF_WIDTH_M+PAD_MARGIN_M, tail+1e-12)
+                low, high = pads(option)
+                self.assertTrue(axis-light.body_across_m/2 <= low and high <= axis+light.body_across_m/2)
+            for option in tubes+heads:
+                x, _, z = option.position
+                self.assertGreaterEqual(tipped_z(x, z, pivot, pitch)-FINGERTIP_BELOW_SITE_M, TABLE_GAP_M-1e-9)
+
+    def test_tipping(self):
+        self.assertEqual(Hammer(head_height_m=.032, handle_across_m=.032).rest_pitch(), 0.)   # handle on the table
+        light = Flashlight(head_across_m=.052, body_across_m=.032)
+        gap, run = .010, light.tail_x()-light.head_length_m
+        self.assertAlmostEqual(light.rest_pitch(), math.atan2(gap, run))
 
 
 class ObjectSceneSamplingTests(unittest.TestCase):

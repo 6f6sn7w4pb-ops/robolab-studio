@@ -14,7 +14,8 @@ import math
 from typing import ClassVar
 
 from .base import (FINGERTIP_BELOW_SITE_M, OBJECT_SEED, PAD_ABOVE_SITE_M, PAD_BELOW_SITE_M, PAD_CENTRE_ABOVE_SITE_M,
-                   GeomSpec, GraspOption, LabObject, choose, draw, pitch_quat, register, yaw_quat)
+                   PAD_MARGIN_M, PREFERENCE_STEP, TABLE_GAP_M, GeomSpec, GraspOption, LabObject, choose, draw,
+                   horizontal, pitch_quat, register, yaw_quat)
 
 SEGMENTS = 24
 RIM_HEIGHT_M = .020
@@ -30,17 +31,10 @@ TUMBLER_COLORS = {'smoke': (.45, .47, .50), 'amber': (.72, .48, .18), 'sea_green
                   'sky': (.50, .66, .80), 'frost': (.80, .83, .86), 'rose': (.78, .52, .56)}
 
 
-TABLE_GAP_M = .004               # fingertips stay this high above the table (the checker wants 2 mm)
-PAD_MARGIN_M = .001              # pads stay this far inside the band of the part they hold
 RIM_OUTWARD_M = .010             # rim grasps: grip centre 1 cm outside the wall's centre line (design 3.5.1)
 # Rim grasps centre the pads 6 mm below the top: they reach 2 mm above the rim (touching nothing there) and keep
 # 6 mm from the body below, which a short descent near the robot (controller lag) reached with 2 mm (A2).
 RIM_PAD_CENTRE_BELOW_TOP_M = .006
-ANGLE_PREFERENCE = .05           # score added per step away from the first listed direction
-
-
-def _direction(degrees):
-    return (round(math.cos(math.radians(degrees)), 12), round(math.sin(math.radians(degrees)), 12), 0.)
 
 
 def body_options(radius, height, angles):
@@ -51,7 +45,7 @@ def body_options(radius, height, angles):
     if high < low:
         return []
     z = (low+high)/2
-    return [GraspOption('body', (0., 0., z), _direction(angle), 2*radius, ANGLE_PREFERENCE*index, 'body_00')
+    return [GraspOption('body', (0., 0., z), horizontal(angle), 2*radius, PREFERENCE_STEP*index, 'body_00')
             for index, angle in enumerate(angles)]
 
 
@@ -62,8 +56,8 @@ def rim_options(radius, wall, height, angles):
     distance = radius-wall/2+RIM_OUTWARD_M
     options = []
     for index, angle in enumerate(angles):
-        x, y, _ = _direction(angle)
-        options.append(GraspOption('rim', (distance*x, distance*y, z), (x, y, 0.), wall, ANGLE_PREFERENCE*index,
+        x, y, _ = horizontal(angle)
+        options.append(GraspOption('rim', (distance*x, distance*y, z), (x, y, 0.), wall, PREFERENCE_STEP*index,
                                    f'rim_{int(round(angle/15)) % SEGMENTS:02d}'))
     return options
 
