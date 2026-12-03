@@ -1,6 +1,6 @@
 """Build a lab dataset plan (v2), audit it and print a summary; optionally save the plan document.
 
-  plan_lab_dataset.py [--plan a0] [--seed N] [--output PLAN.json]
+  plan_lab_dataset.py [--plan a0|lab_test|lab_2k|...] [--seed N] [--output PLAN.json]
 
 The plan is pure data (no simulator): scenes, paired English instructions, splits, reserve scenes,
 expected-failure controls and which cases the generic teacher will give a correction. An audit failure
@@ -15,13 +15,13 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from robolab.lab_dataset import PLAN_COUNTS, plan_document  # noqa: E402
+from robolab.lab_dataset import LAB_PLANS, PLAN_COUNTS, plan_document  # noqa: E402
 from robolab.lab_sampling import LAB_SCENE_SEED  # noqa: E402
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--plan', choices=sorted(PLAN_COUNTS), default='a0')
+    parser.add_argument('--plan', choices=sorted(PLAN_COUNTS)+sorted(LAB_PLANS), default='a0')
     parser.add_argument('--seed', type=int, default=LAB_SCENE_SEED)
     parser.add_argument('--output', type=Path, help='write the plan document here (JSON)')
     args = parser.parse_args()

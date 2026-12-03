@@ -102,7 +102,11 @@ class IdTests(unittest.TestCase):
     def test_segments_cover_every_teacher_move(self):
         source = (ROOT/'robolab'/'grasp_teacher.py').read_text(encoding='utf-8')
         moves = set(re.findall(r"Move\('([a-z_]+)'", source)) | {'settle'}
-        self.assertEqual(moves, set(SEGMENTS))
+        logged = set(re.findall(r"log\.append\(\('([a-z_]+)'", source))     # ticks logged outside a move
+        self.assertIn('arrival_wait', logged)
+        self.assertEqual(moves | logged, set(SEGMENTS))
+        self.assertEqual(SEGMENTS[:10], ('settle', 'rise', 'transit', 'approach', 'descend', 'close', 'lift', 'hold',
+                                         'correction_deviate', 'correction_recover'))     # ids of earlier exports
         self.assertEqual(segment_id('settle'), 0)
         with self.assertRaises(ValueError):
             segment_id('wave')

@@ -4,13 +4,18 @@ from dataclasses import replace
 import unittest
 from unittest.mock import patch
 
+import math
+
 from robolab.grasp_teacher import correction_settings
-from robolab.lab_dataset import (CATEGORIES, PART_NAMES, TEMPLATES, Category, audit_plan, keep_out_clearance,
-                                 plan_cases, plan_document, sector)
+from robolab.lab_collection import groups
+from robolab.lab_dataset import (CATEGORIES, LAB_PLANS, PART_NAMES, RESERVE_CONFIDENCE, RESERVE_MIN, TEMPLATES,
+                                 Category, audit_plan, audit_separation, keep_out_clearance, part_heading_deg,
+                                 plan_cases, plan_document, reserve_count, scene_yield, sector)
 from robolab.lab_sampling import scene_report
 
 DOCUMENT, CASES, CONTROLS = plan_document('a0')
 PLANNED = [case for case in CASES if case.role == 'planned']
+A0_PLAN_SHA256 = '08d95c60df34aa8fb7f6bd069ec4a85175eba520ad4b11af47fef0a764f6f0b9'
 
 
 def by_scene(cases):
@@ -27,6 +32,7 @@ class PlanTests(unittest.TestCase):
         reserves = Counter(case.split for case in CASES if case.role == 'reserve')
         self.assertEqual(reserves, {'train': 36, 'validation': 18, 'test_instance': 18})     # 20%, at least 3
         self.assertEqual(len(CONTROLS), 4)
+        self.assertEqual(DOCUMENT['plan_sha256'], A0_PLAN_SHA256)       # the collected a0 dataset depends on it
         self.assertEqual(plan_document('a0')[0]['plan_sha256'], DOCUMENT['plan_sha256'])
         self.assertNotEqual(plan_document('a0', seed=1)[0]['plan_sha256'], DOCUMENT['plan_sha256'])
 
@@ -122,6 +128,107 @@ class AuditTests(unittest.TestCase):
         same = [replace(case, scene=replace(case.scene, yaw_deg=10.)) if case.split == 'train' else case
                 for case in CASES]
         self.assertIn('unbalanced', self.leaks(same))
+
+
+class LabPlanTests(unittest.TestCase):
+    """The phase A5 plans of the ten categories (design sections 6.1 and 6.2)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.test_document, cls.test_cases, cls.controls = plan_document('lab_test')
+        cls.dev_document, cls.dev_cases, _ = plan_document('lab_2k')       # audited against lab_test as well
+
+    @staticmethod
+    def planned(cases):
+        return [case for case in cases if case.role == 'planned']
+
+    def test_split_sizes_and_phrasing_cells(self):
+        test = self.planned(self.test_cases)
+        self.assertEqual(Counter(case.split for case in test),
+                         {'test_instance': 120, 'test_category': 240, 'test_part': 120})
+        for split, total in Counter(case.split for case in test).items():
+            self.assertEqual(Counter(case.phrasing for case in test if case.split == split),
+                             {'seen': total//2, 'held_out': total//2})
+        self.assertEqual(Counter(case.category for case in test if case.split == 'test_category'),
+                         {'spray_can': 80, 'saucepan': 80, 'dumbbell': 80})
+        self.assertEqual(Counter(case.category for case in test if case.split == 'test_part'),
+                         {'mug': 60, 'tumbler': 60})
+        self.assertEqual(len(self.controls), 4)
+        dev = self.planned(self.dev_cases)
+        self.assertEqual(Counter(case.split for case in dev), {'train': 2000, 'validation': 120})
+        per_category = Counter(case.category for case in dev if case.split == 'train')
+        self.assertEqual(set(per_category), {'stepped_bar', 'mug', 'tumbler', 'bottle', 'hammer', 'frying_pan',
+                                             'flashlight'})
+        self.assertLessEqual(max(per_category.values())-min(per_category.values()), 4)
+        self.assertTrue(all(case.phrasing == 'seen' for case in dev))
+        self.assertEqual(plan_document('lab_test')[0]['plan_sha256'], self.test_document['plan_sha256'])
+
+    def test_held_out_categories_and_parts_stay_in_their_splits(self):
+        for case in self.test_cases+self.dev_cases:
+            category = CATEGORIES[case.category]
+            self.assertEqual(category.held_out, case.split == 'test_category', case.case_id)
+            self.assertEqual(case.part == 'rim', case.split == 'test_part', case.case_id)
+            self.assertIn(category.noun, case.instruction_en)
+            self.assertNotIn('gripping it by the grip', case.instruction_en)
+        pairs = {}
+        for case in self.dev_cases:
+            pairs.setdefault(case.scene.scene_id, set()).add(case.part)
+        for scene_id, parts in pairs.items():
+            self.assertEqual(parts, set(CATEGORIES[scene_id.split('/')[0]].askable), scene_id)
+        leak = replace(self.planned(self.dev_cases)[0], instruction_en='Pick up the spray can by its thick end.')
+        with self.assertRaisesRegex(ValueError, 'held-out category name'):
+            audit_plan([leak])
+
+    def test_groups_keep_their_size_and_have_enough_reserves(self):
+        ordered, planned = groups(self.test_cases+self.dev_cases)
+        for plan in ('lab_test', 'lab_2k'):
+            for category, splits in LAB_PLANS[plan].items():
+                for split, count in splits.items():
+                    phrasings = ('seen', 'held_out') if split.startswith('test') else (None,)
+                    for phrasing in phrasings:
+                        middle = f'{split}/{phrasing}' if phrasing else split
+                        keys = ([f'{category}/{family}/{middle}' for family in CATEGORIES[category].families]
+                                or [f'{category}/{middle}'])
+                        for key in keys:
+                            with self.subTest(group=key):
+                                self.assertEqual(planned[key], count//len(phrasings))
+                                reserves = len(ordered[key])-planned[key]
+                                self.assertEqual(reserves, reserve_count(planned[key],
+                                                                         scene_yield(CATEGORIES[category], split)))
+        self.assertFalse(any(key.startswith('mug/') and ('ring' in key or 'd_handle' in key) for key in planned))
+
+    def test_reserves_cover_the_measured_failures(self):
+        def enough(planned, reserves, rate):
+            total = planned+reserves
+            return math.fsum(math.comb(total, k)*rate**k*(1-rate)**(total-k) for k in range(planned, total+1))
+
+        for planned, rate in ((143, .75), (4, .70), (40, .90), (1, .85)):
+            reserves = reserve_count(planned, rate)
+            self.assertGreaterEqual(reserves, RESERVE_MIN)
+            self.assertGreaterEqual(enough(planned, reserves, rate), RESERVE_CONFIDENCE)
+            if reserves > RESERVE_MIN:
+                self.assertLess(enough(planned, reserves-1, rate), RESERVE_CONFIDENCE)
+
+    def test_development_and_test_plans_share_no_instance(self):
+        test_bar, dev_bar = self.test_cases[0], self.dev_cases[0]          # both box_step stepped bars
+        self.assertEqual((test_bar.scene.family, dev_bar.scene.family), ('box_step', 'box_step'))
+        copied = replace(dev_bar, scene=replace(dev_bar.scene, bar=test_bar.scene.bar))
+        with self.assertRaisesRegex(ValueError, 'object instance'):
+            audit_separation([copied], self.test_cases)
+
+    def test_object_part_directions(self):
+        by_scene = {}
+        for case in self.dev_cases:
+            by_scene.setdefault(case.scene.scene_id, {})[case.part] = case.scene
+        mug = next(parts['handle'] for key, parts in by_scene.items() if key.startswith('mug/'))
+        handle, body = part_heading_deg(mug, 'handle'), part_heading_deg(mug, 'body')
+        self.assertAlmostEqual(abs((handle-body+180) % 360-180), 180., delta=1.)      # opposite sides
+        self.assertAlmostEqual(handle, mug.yaw_deg % 360., delta=1.)                 # the handle is along +x
+        tumbler = next(parts['body'] for key, parts in by_scene.items() if key.startswith('tumbler/'))
+        self.assertAlmostEqual(part_heading_deg(tumbler, 'body'), tumbler.yaw_deg % 360., delta=1e-9)
+        hammer = next(parts['head'] for key, parts in by_scene.items() if key.startswith('hammer/'))
+        head, grip = part_heading_deg(hammer, 'head'), part_heading_deg(hammer, 'handle')
+        self.assertAlmostEqual(abs((head-grip+180) % 360-180), 180., delta=1.)
 
 
 if __name__ == '__main__':
