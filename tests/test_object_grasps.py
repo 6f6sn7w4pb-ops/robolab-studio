@@ -7,9 +7,10 @@ import numpy as np
 from robolab.lab_sampling import (OBJECT_KEEP_OUT_M, _View, _lift, _on_table, object_corners, object_keep_out_clearance,
                                   sample_object_scene)
 from robolab.lab_scene import LAB_BASE_XY
-from robolab.objects import Bottle, Flashlight, FryingPan, Hammer, Mug, Tumbler
-from robolab.objects.base import (FINGER_HALF_WIDTH_M, FINGERTIP_BELOW_SITE_M, PAD_ABOVE_SITE_M, PAD_BELOW_SITE_M,
-                                  PAD_HALF_WIDTH_M, PAD_MARGIN_M, TABLE_GAP_M)
+from robolab.objects import Bottle, Dumbbell, Flashlight, FryingPan, Hammer, Mug, Saucepan, SprayCan, Tumbler
+from robolab.objects.base import (FINGER_HALF_WIDTH_M, FINGERTIP_BELOW_SITE_M, HAND_ABOVE_SITE_M, HAND_GAP_M,
+                                  PAD_ABOVE_SITE_M, PAD_BELOW_SITE_M, PAD_CENTRE_ABOVE_SITE_M, PAD_HALF_WIDTH_M,
+                                  PAD_MARGIN_M, TABLE_GAP_M)
 from robolab.objects.cup import RIM_HEIGHT_M, RIM_OUTWARD_M, RIM_PAD_CENTRE_BELOW_TOP_M
 
 CUPS = [Mug.sample(f'mug/{i}') for i in range(60)]+[Tumbler.sample(f'tumbler/{i}') for i in range(60)]
@@ -204,6 +205,72 @@ class A3GraspTests(unittest.TestCase):
         self.assertAlmostEqual(light.rest_pitch(), math.atan2(gap, run))
 
 
+class A4GraspTests(unittest.TestCase):
+    """The held-out categories (design 3.4.1, A4b): spray can, saucepan, dumbbell."""
+
+    def test_spray_cans(self):
+        for i in range(100):
+            can = SprayCan.sample(f'spray_can/{i}')
+            top = can.body_top()
+            caps, bodies = can.grasp_options('cap'), can.grasp_options('body')
+            self.assertEqual((len(caps), len(bodies)), (6, 6))
+            for option in caps+bodies:
+                self.assertEqual(option.closing[2], 0.)
+                remainder = math.degrees(math.atan2(option.closing[1], option.closing[0])) % 15
+                self.assertLess(min(remainder, 15-remainder), 1e-6)       # closing on two flat wall faces
+            for option in caps:
+                low, high = pads(option)
+                self.assertTrue(top+PAD_MARGIN_M-1e-12 <= low and high <= can.height_m-PAD_MARGIN_M+1e-12)
+                self.assertGreaterEqual(option.position[2]-FINGERTIP_BELOW_SITE_M, top+.003-1e-12)  # above the can
+                self.assertAlmostEqual(option.width_m, can.diameter_m-2*can.cap_inset_m)
+            for option in bodies:
+                low, high = pads(option)
+                self.assertTrue(PAD_MARGIN_M-1e-12 <= low and high <= top-PAD_MARGIN_M+1e-12)
+                self.assertGreaterEqual(option.position[2]-FINGERTIP_BELOW_SITE_M, TABLE_GAP_M-1e-12)
+                self.assertLessEqual(can.height_m, option.position[2]+HAND_ABOVE_SITE_M-HAND_GAP_M+1e-12)  # under the hand
+                self.assertAlmostEqual(option.width_m, can.diameter_m)
+        short = SprayCan(height_m=.120, cap_height_m=.035)                # shorter than any sampled can
+        pad_centre = short.grasp_options('body')[0].position[2]+PAD_CENTRE_ABOVE_SITE_M
+        self.assertAlmostEqual(pad_centre, short.centre_of_mass()[2])     # held at its centre of mass
+        can = SprayCan(height_m=.140, cap_height_m=.035)                  # the shortest sampled: as low as the hand allows
+        self.assertAlmostEqual(can.grasp_options('body')[0].position[2], can.height_m-HAND_ABOVE_SITE_M+HAND_GAP_M)
+        self.assertGreater(can.grasp_options('body')[0].position[2]+PAD_CENTRE_ABOVE_SITE_M, can.centre_of_mass()[2])
+
+    def test_saucepans_use_the_frying_pan_grasps(self):
+        for i in range(100):
+            pan = Saucepan.sample(f'saucepan/{i}')
+            options = pan.grasp_options('handle')
+            self.assertEqual(len(options), 5)
+            (x0, z0), (dx, dz) = pan.handle_axis()
+            radius = pan.diameter_m/2
+            self.assertGreaterEqual(options[0].position[0]-FINGER_HALF_WIDTH_M-radius, .005-1e-9)   # clear of the wall
+            for option in options:
+                x, _, z = option.position
+                centre = z0+dz*(x-x0)/dx
+                low, high = pads(option)
+                self.assertTrue(centre-pan.handle_height_m/2 <= low and high <= centre+pan.handle_height_m/2)
+                self.assertEqual(tuple(option.closing), (0., 1., 0.))
+            self.assertEqual(pan.grasp_options('pan'), [])
+
+    def test_dumbbells(self):
+        for i in range(100):
+            bell = Dumbbell.sample(f'dumbbell/{i}')
+            options = bell.grasp_options('handle')
+            self.assertTrue(5 <= len(options) <= 7 and len(options) % 2 == 1)
+            self.assertEqual(options[0].position[0], 0.)                  # the middle first
+            axis = bell.weight_across_m/2
+            for option in options:
+                x, _, z = option.position
+                self.assertGreaterEqual(bell.grip_length_m/2-abs(x)-FINGER_HALF_WIDTH_M, .005-1e-9)  # clear of the weights
+                low, high = pads(option)
+                self.assertTrue(axis-bell.grip_across_m/2 <= low and high <= axis+bell.grip_across_m/2)
+                self.assertGreaterEqual(z-FINGERTIP_BELOW_SITE_M, TABLE_GAP_M)
+                self.assertGreater(z+HAND_ABOVE_SITE_M, bell.weight_across_m)        # the hand passes over the weights
+                self.assertEqual(tuple(option.closing), (0., 1., 0.))
+            self.assertEqual([o.preference for o in options], sorted(o.preference for o in options))
+            self.assertEqual(bell.grasp_options('weights'), [])
+
+
 class ObjectSceneSamplingTests(unittest.TestCase):
     def test_scenes_are_reproducible_on_the_table_and_obstacles_keep_out(self):
         counts = [0, 0, 0]
@@ -222,6 +289,14 @@ class ObjectSceneSamplingTests(unittest.TestCase):
                     self.assertGreaterEqual(clearance, OBJECT_KEEP_OUT_M)
         self.assertTrue(all(count >= 15 for count in counts))       # about a third each
         self.assertNotEqual(LAB_BASE_XY, None)
+
+    def test_held_out_categories_fit_on_the_table(self):
+        for category in ('spray_can', 'saucepan', 'dumbbell'):
+            for index in range(15):
+                scene = sample_object_scene(f'test/{category}/{index}', category, 'check')
+                corners = object_corners(scene.target, *scene.target_world_xy(), scene.yaw_deg)
+                self.assertTrue(_on_table(corners, scene.layout))
+                self.assertTrue(_View(scene.layout, scene.camera_jitter).contains(_lift(corners, scene.layout)))
 
     def test_keep_out_is_measured_from_the_footprint(self):
         mug = Mug(handle_reach_m=.03)

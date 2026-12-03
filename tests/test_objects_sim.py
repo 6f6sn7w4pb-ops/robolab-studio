@@ -73,6 +73,19 @@ class ObjectSceneSimTests(unittest.TestCase):
         self.assertGreater(wait['waited_ticks'], 0)
         self.assertEqual(sum(name == 'arrival_wait' for name, _ in policy.log), wait['waited_ticks'])
 
+    def test_spray_can_body_grasps_leave_the_hand_clear_of_the_cap(self):
+        """A tall can stands between the fingers up to the hand; with only the checker's 5 mm under the hand every
+        body grasp was refused (A4b)."""
+        from robolab.lab_sampling import sample_object_scene
+        key = 'teacher/spray_can/body/5'
+        scene = sample_object_scene(key, 'spray_can', 'check')
+        case = ObjectCase(key.replace('/', '-'), scene, 'body', 'Grasp the body of the spray can and lift it.')
+        with tempfile.TemporaryDirectory() as scratch:
+            result = run_eval_episode(self.engine, case, GraspTeacherPolicy(), Path(scratch)/'episode',
+                                      keyframe_every=0, parts=scene.part_table)
+        self.assertNotIn('planning_failure', result['policy'])
+        self.assertTrue(result['metrics']['success'], result['metrics'])     # the body held, nothing else
+
     def test_mug_and_tumbler_rest_where_they_are_put(self):
         for target in (Mug.sample('mug/3'), Mug.sample('mug/0'), Tumbler.sample('tumbler/2')):
             with self.subTest(target=target.describe()):

@@ -4,19 +4,27 @@ Object frame: origin on the table at the can's axis, z up. Like a tumbler, the c
 standing on the table (box faces give the pads several contact points) and its floor floats 1 mm above it; a
 disk closes the can's top. The cap is a second ring of boxes on top of the can, closed by its own top disk.
 
-Asked parts: the cap and the body. The cap is at least CAP_MIN_HEIGHT_M tall so that a grasp of the cap can
-keep the fingertips above the can's top (the can is wider than the cap by up to 2 mm a side) and the pads
-inside the cap.
+Asked parts: the cap and the body, both grasped across the axis from above (six directions, each tried both
+ways), closing on two flat wall faces:
+- the cap: the fingertips stay TOP_GAP_M above the can's top (the can is up to 2 mm a side wider than the cap
+  and would meet the fingers below the pads), the pads inside the cap; the cap is at least 3 cm tall for this;
+- the body: the pads inside the can's wall, as near the centre of mass as the hand allows. The cap's top must
+  stay HAND_GAP_M below the hand, so every sampled can (14-20 cm) is held a little above its centre of mass,
+  as low as the hand allows.
 """
 from dataclasses import dataclass
 from typing import ClassVar
 
-from .base import OBJECT_SEED, GeomSpec, LabObject, choose, draw, register
+from .base import (FINGERTIP_BELOW_SITE_M, HAND_ABOVE_SITE_M, HAND_GAP_M, LOWEST_SITE_M, OBJECT_SEED,
+                   PAD_CENTRE_ABOVE_SITE_M, PREFERENCE_STEP, GeomSpec, GraspOption, LabObject, choose, draw,
+                   horizontal, register, site_band)
 from .shapes import wall_ring
 
 SEGMENTS = 24
 FLOOR_LIFT_M = .001
 DISK_M = .004                   # thickness of the floor, the can's top and the cap's top
+ANGLES = (0., 30., 60., 90., 120., 150.)      # closing on two flat faces (the faces are 15 degrees apart)
+TOP_GAP_M = .003                # cap grasps: the fingertips stay this far above the can's top
 CAN_COLORS = {'white': (.92, .92, .92), 'red': (.75, .16, .14), 'blue': (.16, .32, .68), 'black': (.12, .12, .13),
               'yellow': (.92, .76, .14), 'green': (.20, .52, .28), 'silver': (.70, .72, .74), 'orange': (.92, .46, .12)}
 CAP_COLORS = {'white': (.95, .95, .95), 'black': (.10, .10, .11), 'red': (.80, .14, .12), 'blue': (.18, .36, .78),
@@ -55,6 +63,23 @@ class SprayCan(LabObject):
 
     def body_top(self):
         return self.height_m-self.cap_height_m
+
+    def grasp_options(self, part):
+        top = self.body_top()
+        if part == 'cap':
+            low, high = site_band(top, self.height_m)
+            low = max(low, top+FINGERTIP_BELOW_SITE_M+TOP_GAP_M)
+            z, width = (low+high)/2, self.diameter_m-2*self.cap_inset_m
+        elif part == 'body':
+            low, high = site_band(0., top)
+            low = max(low, LOWEST_SITE_M, self.height_m-HAND_ABOVE_SITE_M+HAND_GAP_M)
+            z, width = min(max(self.centre_of_mass()[2]-PAD_CENTRE_ABOVE_SITE_M, low), high), self.diameter_m
+        else:
+            return []
+        if high < low:
+            return []
+        return [GraspOption(part, (0., 0., z), horizontal(angle), width, PREFERENCE_STEP*index,
+                            f'{part}_{int(round(angle/15)) % SEGMENTS:02d}') for index, angle in enumerate(ANGLES)]
 
     def geoms(self):
         radius, cap = self.diameter_m/2, self.diameter_m/2-self.cap_inset_m

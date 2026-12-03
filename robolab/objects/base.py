@@ -122,6 +122,13 @@ FINGERTIP_BELOW_SITE_M = .0130
 PAD_CENTRE_ABOVE_SITE_M = (PAD_ABOVE_SITE_M-PAD_BELOW_SITE_M)/2
 PAD_HALF_WIDTH_M = .008
 FINGER_HALF_WIDTH_M = .0105
+# The hand (A4b): between the fingers, within 73 mm of the grip site along the closing axis and 31.6 mm across it,
+# its lowest point is HAND_ABOVE_SITE_M above the site; its two end pieces, beyond 73 mm, reach down to 31 mm.
+# Whatever stands between the fingers must stay HAND_GAP_M below the hand: twice the teacher's 5 mm clearance
+# between the arm and the target (its checker rejects a gap of exactly 5 mm), which also covers the gripper
+# dropping a few millimetres near the robot (A3b).
+HAND_ABOVE_SITE_M = .0908
+HAND_GAP_M = .010
 
 # Grasp options keep these margins (the teacher's checker wants 2 mm between the fingers and the table).
 TABLE_GAP_M = .004               # fingertips stay this high above the table
