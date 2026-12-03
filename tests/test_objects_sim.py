@@ -16,7 +16,9 @@ import numpy as np
 from robolab.grasp_teacher import Checker, GraspTeacherPolicy, grasp_rotation
 from robolab.lab_dataset import plan_cases
 from robolab.lab_scene import HAND_COLLISION_GEOM, LabObjectScene, LabObstacle, scene_from_description
-from robolab.objects import OBJECT_BODY, Mug, Tumbler
+import math
+
+from robolab.objects import OBJECT_BODY, Flashlight, Hammer, Mug, Tumbler
 from robolab.objects.rest import rest_check
 from robolab.p5_eval import run_eval_episode
 from robolab.p5_variation import load_eval_scene
@@ -42,6 +44,34 @@ class ObjectSceneSimTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.engine.close()
+
+    def test_centre_of_mass_and_tipping_match_the_simulator(self):
+        """The grasp heights of lying objects allow for the tilt they settle at (A3b)."""
+        for target in (Flashlight.sample('flashlight/0'), Flashlight.sample('flashlight/5'), Hammer.sample('hammer/1')):
+            with self.subTest(target=target.describe()):
+                scene = LabObjectScene(f'{target.category}/tilt', target.category, 'sim', 'check', target, .5, .1, 30.)
+                osc, _ = load_eval_scene(self.engine, scene)
+                body = self.engine.model.body(OBJECT_BODY).id
+                np.testing.assert_allclose(self.engine.model.body_ipos[body], target.centre_of_mass(), atol=1e-9)
+                self.assertTrue(rest_check(self.engine, osc)['at_rest'])
+                rotation = self.engine.data.xmat[body].reshape(3, 3)
+                pitch = math.asin(np.clip(-rotation[2, 0], -1., 1.))          # the object's x axis dipping
+                self.assertAlmostEqual(math.degrees(pitch), math.degrees(target.rest_pitch()), delta=.4)
+
+    def test_object_grasps_wait_for_the_gripper_before_closing(self):
+        """Near the robot the wrist is near its singularity and the gripper lags; the teacher waits for it (A3b)."""
+        from robolab.lab_sampling import sample_object_scene
+        key = 'teacher/bottle/neck/38'                     # 0.34 m from the base: it drifted 23 mm and failed
+        scene = sample_object_scene(key, 'bottle', 'check')
+        case = ObjectCase(key.replace('/', '-'), scene, 'neck', 'Grasp the neck of the bottle and lift it.')
+        policy = GraspTeacherPolicy()
+        with tempfile.TemporaryDirectory() as scratch:
+            result = run_eval_episode(self.engine, case, policy, Path(scratch)/'episode', keyframe_every=0,
+                                      parts=scene.part_table)
+        wait = result['policy']['plan']['arrival_wait']
+        self.assertTrue(result['metrics']['success'], result['metrics'])
+        self.assertGreater(wait['waited_ticks'], 0)
+        self.assertEqual(sum(name == 'arrival_wait' for name, _ in policy.log), wait['waited_ticks'])
 
     def test_mug_and_tumbler_rest_where_they_are_put(self):
         for target in (Mug.sample('mug/3'), Mug.sample('mug/0'), Tumbler.sample('tumbler/2')):

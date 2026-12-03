@@ -94,13 +94,66 @@ class GeomSpec:
             raise ValueError(f'unknown geom kind {self.kind!r}')
         return centre-half, centre+half
 
+    def volume(self):
+        """Volume in m^3 (as MuJoCo computes a geom's mass from its density)."""
+        size = self.size
+        if self.kind == 'box':
+            return 8*size[0]*size[1]*size[2]
+        if self.kind == 'sphere':
+            return 4/3*math.pi*size[0]**3
+        if self.kind == 'ellipsoid':
+            return 4/3*math.pi*size[0]*size[1]*size[2]
+        if self.kind == 'cylinder':
+            return math.pi*size[0]**2*2*size[1]
+        if self.kind == 'capsule':
+            return math.pi*size[0]**2*2*size[1]+4/3*math.pi*size[0]**3
+        raise ValueError(f'unknown geom kind {self.kind!r}')
+
 
 # The Panda fingers, measured on the model with the gripper open and pointing down (A2): the pads reach from
 # PAD_BELOW_SITE_M below the grip site to PAD_ABOVE_SITE_M above it, the fingertips FINGERTIP_BELOW_SITE_M below.
+# Across the closing axis the pads are 2 x PAD_HALF_WIDTH_M wide and the fingers 2 x FINGER_HALF_WIDTH_M (A3b).
+# Above the pads a finger's collision hull reaches 44.5 mm above the site, its inner face 0.4 mm behind the pad's
+# at the pad and 3 mm behind it at the top: a part wider than the one the pads hold, just above it, meets the
+# fingers before the pads close.
 PAD_BELOW_SITE_M = .0044
 PAD_ABOVE_SITE_M = .0116
 FINGERTIP_BELOW_SITE_M = .0130
 PAD_CENTRE_ABOVE_SITE_M = (PAD_ABOVE_SITE_M-PAD_BELOW_SITE_M)/2
+PAD_HALF_WIDTH_M = .008
+FINGER_HALF_WIDTH_M = .0105
+
+# Grasp options keep these margins (the teacher's checker wants 2 mm between the fingers and the table).
+TABLE_GAP_M = .004               # fingertips stay this high above the table
+PAD_MARGIN_M = .001              # pads stay this far inside the band of the part they hold
+LOWEST_SITE_M = FINGERTIP_BELOW_SITE_M+TABLE_GAP_M
+PREFERENCE_STEP = .05            # score added per step away from the first listed option
+
+
+def horizontal(degrees):
+    """Unit horizontal direction `degrees` from +x (rounded, so 90 degrees is exactly +y)."""
+    return (round(math.cos(math.radians(degrees)), 12), round(math.sin(math.radians(degrees)), 12), 0.)
+
+
+def tip_pitch(com_x, pivot_x, far_x, far_gap):
+    """Pitch (radians, far end down) of an object lying on a face that ends at x = pivot_x and whose far end, at
+    x = far_x, is far_gap above the table when level: it tips onto the far end only if its centre of mass is
+    beyond the face."""
+    if com_x <= pivot_x or far_gap <= 0:
+        return 0.
+    return math.atan2(far_gap, far_x-pivot_x)
+
+
+def lowest_tipped_site(x, pivot_x, pitch):
+    """The lowest object-frame grip-site height at x that is still LOWEST_SITE_M above the table once the object
+    has tipped by `pitch` about the table line at pivot_x."""
+    return (LOWEST_SITE_M+(x-pivot_x)*math.sin(pitch))/math.cos(pitch)
+
+
+def site_band(low, high):
+    """Grip-site heights (lowest, highest) that keep both pads PAD_MARGIN_M inside the band [low, high] of a part;
+    none if highest < lowest."""
+    return low+PAD_BELOW_SITE_M+PAD_MARGIN_M, high-PAD_ABOVE_SITE_M-PAD_MARGIN_M
 
 
 @dataclass(frozen=True)
@@ -154,6 +207,13 @@ class LabObject:
     def part_rgba(self, part):
         """Colour of one part (default: the object's colour)."""
         return self.rgba()
+
+    def centre_of_mass(self):
+        """Centre of mass in the object frame, from the geoms' volumes and their parts' densities (overlapping
+        geoms count twice, as in MuJoCo)."""
+        masses = np.array([geom.volume()*self.part_density(geom.part) for geom in self.geoms()])
+        positions = np.array([geom.pos for geom in self.geoms()], float)
+        return masses @ positions/masses.sum()
 
     def part_density(self, part):
         """Density of one part in kg/m^3 (default: the object's density)."""
