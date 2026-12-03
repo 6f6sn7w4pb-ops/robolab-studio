@@ -8,12 +8,25 @@ scripts/train.py main(config). Run with openpi's interpreter, from any directory
   export HF_LEROBOT_HOME=~/projects/robolab-studio/outputs/lerobot HF_HUB_OFFLINE=1 XLA_PYTHON_CLIENT_PREALLOCATE=false
   PY=~/projects/openpi/.venv/bin/python
   $PY scripts/openpi_robolab.py norm-stats
-  $PY scripts/openpi_robolab.py train --batch-size 32 --steps 300 --exp-name probe_bs32 --measure outputs/openpi_probe/bs32.json
+  $PY scripts/openpi_robolab.py train --batch-size 32 --steps 300 --exp-name probe_bs32 --measure outputs/openpi_probe/bs32.json \
+      --decay-steps 30000 --log-interval 1
   $PY scripts/openpi_robolab.py norm-stats --repo-id robolab/lab_a0_train      # another dataset under $HF_LEROBOT_HOME
+  $PY scripts/openpi_robolab.py train --repo-id robolab/lab_2k_train --batch-size 32 --steps 30000 --seed 42 \
+      --exp-name m1_seed42                                                       # a formal run (LAB_MASTER_PLAN 14.2)
+  $PY scripts/openpi_robolab.py train ... --exp-name m1_seed42 --resume          # continue it after an interruption
 
 Paths: norm stats go to outputs/openpi_assets/<config>/<repo_id>, checkpoints to outputs/openpi_checkpoints/<config>/<exp>.
 Both are under outputs/, which later becomes a link to the work disk. Weights for pi05_base are fetched by openpi's
 weight loader into ~/.cache/openpi on first use.
+
+Formal training (LAB_MASTER_PLAN 14.2): batch 32 for every compared model; --seed sets the initialization, the
+training randomness and the data order (openpi's seed, default 42); the cosine learning-rate schedule warms up for
+1,000 steps to 2.5e-5 and decays to 2.5e-6 over the whole run (decay steps = --steps unless --decay-steps is given;
+openpi's default is a fixed 30,000); a checkpoint every --save-interval steps (1,000), of which openpi keeps the
+latest plus every multiple of --keep-period (10,000; a trial whose validation curve picks the step count can keep
+more, e.g. 2,000), and always the final step. An existing checkpoint directory needs --resume (continue from its
+latest checkpoint) or --overwrite (start again); otherwise openpi refuses to start. Every run appends its settings,
+code version and dataset to outputs/openpi_checkpoints/<config>/<exp>.runs.jsonl.
 
 `train --measure FILE` records, in the same process: the time from start to the initialized train state, the first
 step (dominated by XLA compilation), the time of every later step (each "Step N" line is printed after
@@ -40,15 +53,24 @@ os.environ.setdefault('HF_HUB_OFFLINE', '1')      # the LeRobot dataset is local
 
 REPO_ID = 'robolab/p4d_v1_train'
 CONFIG_NAME = 'pi05_robolab_lora'
+WARMUP_STEPS = 1_000                       # openpi's CosineDecaySchedule default (warm up to 2.5e-5)
+SAVE_INTERVAL = 1_000                      # openpi's default
+KEEP_PERIOD = 10_000                       # 14.2 rule 5: 30,000 steps keep 10,000, 20,000 and the last step
 BASE_WEIGHTS = 'gs://openpi-assets/checkpoints/pi05_base/params'
 ASSETS_BASE = ROOT/'outputs'/'openpi_assets'
 CHECKPOINT_BASE = ROOT/'outputs'/'openpi_checkpoints'
 
 
-def make_config(*, batch_size=32, num_train_steps=300, exp_name='probe', repo_id=REPO_ID, name=CONFIG_NAME):
-    """pi0.5 LoRA, following openpi's pi0_libero_low_mem_finetune plus pi05_libero's model settings."""
+def make_config(*, batch_size=32, num_train_steps=300, exp_name='probe', repo_id=REPO_ID, name=CONFIG_NAME, seed=42,
+                decay_steps=None, save_interval=SAVE_INTERVAL, keep_period=KEEP_PERIOD, log_interval=100,
+                resume=False, overwrite=False):
+    """pi0.5 LoRA, following openpi's pi0_libero_low_mem_finetune plus pi05_libero's model settings.
+
+    The schedule decays over decay_steps (default: the whole run). It is only built when training starts, so the
+    bridge can make this config with the defaults to serve a checkpoint (check the steps with schedule_steps)."""
     from openpi.models import pi0_config
     from openpi.training import config as _config
+    from openpi.training import optimizer as _optimizer
     from openpi.training import weight_loaders
 
     model = dict(pi05=True, action_horizon=10, discrete_state_input=False,
@@ -62,15 +84,36 @@ def make_config(*, batch_size=32, num_train_steps=300, exp_name='probe', repo_id
         weight_loader=weight_loaders.CheckpointWeightLoader(BASE_WEIGHTS),
         freeze_filter=pi0_config.Pi0Config(**model).get_freeze_filter(),
         ema_decay=None,
+        lr_schedule=_optimizer.CosineDecaySchedule(warmup_steps=WARMUP_STEPS,
+                                                   decay_steps=decay_steps or num_train_steps),
+        seed=seed,
         batch_size=batch_size,
         num_train_steps=num_train_steps,
-        log_interval=1,
-        save_interval=num_train_steps+1000,   # > total steps: only the final step is saved (train.py line 272)
-        keep_period=None,
+        log_interval=log_interval,
+        save_interval=save_interval,           # train.py also saves the final step (num_train_steps - 1)
+        keep_period=keep_period,               # None: keep only the latest checkpoint
+        resume=resume,
+        overwrite=overwrite,
         wandb_enabled=False,
         assets_base_dir=str(ASSETS_BASE),
         checkpoint_base_dir=str(CHECKPOINT_BASE),
     )
+
+
+def schedule_steps(steps, decay_steps=None, save_interval=SAVE_INTERVAL, keep_period=KEEP_PERIOD):
+    """Checked (decay_steps, keep_period) for a run of `steps`; keep_period 0 means keep only the latest checkpoint.
+
+    optax's warmup cosine schedule needs more decay steps than warm-up steps (it raises ValueError otherwise), and a
+    keep period that is not a multiple of the save interval would keep checkpoints that are never written."""
+    decay = decay_steps or steps
+    if steps <= 0 or save_interval <= 0 or keep_period < 0:
+        raise SystemExit('--steps and --save-interval must be positive and --keep-period not negative')
+    if decay <= WARMUP_STEPS:
+        raise SystemExit(f'the learning rate decays over {decay} steps, which must exceed the {WARMUP_STEPS} warm-up '
+                         f'steps; for a short probe give --decay-steps 30000 (openpi\'s default)')
+    if keep_period and keep_period % save_interval:
+        raise SystemExit(f'--keep-period {keep_period} must be a multiple of --save-interval {save_interval}')
+    return decay, keep_period or None
 
 
 def register(config):
@@ -174,6 +217,36 @@ def dir_bytes(path):
     return sum(p.stat().st_size for p in Path(path).rglob('*') if p.is_file()) if Path(path).exists() else 0
 
 
+def step_seconds(steps):
+    """Seconds per step between consecutive logged steps (log_interval may be more than 1)."""
+    return [(b['t']-a['t'])/(b['step']-a['step']) for a, b in zip(steps, steps[1:]) if b['step'] > a['step']]
+
+
+def code_version():
+    def git(*args):
+        result = subprocess.run(['git', '-C', str(ROOT), *args], capture_output=True, text=True)
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    paths = (git('diff', '--name-only', 'HEAD') or '').splitlines()   # tracked files that differ from the commit
+    # uncommitted files with their content hash, so a run made before a commit can be matched to it later
+    return dict(commit=git('rev-parse', 'HEAD'),
+                modified={path: file_sha256(ROOT/path) if (ROOT/path).is_file() else None for path in paths})
+
+
+def file_sha256(path):
+    import hashlib
+
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def append_run_record(config, record):
+    path = Path(config.checkpoint_base_dir)/config.name/f'{config.exp_name}.runs.jsonl'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a', encoding='utf-8') as stream:
+        stream.write(json.dumps(dict(utc=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), **record))+'\n')
+    return path
+
+
 def norm_stats(args):
     check_environment(args.repo_id)
     config = register(make_config(repo_id=args.repo_id))
@@ -182,37 +255,56 @@ def norm_stats(args):
 
 
 def train(args):
+    decay, keep = schedule_steps(args.steps, args.decay_steps, args.save_interval, args.keep_period)
     dataset = check_environment(args.repo_id)
     config = register(make_config(batch_size=args.batch_size, num_train_steps=args.steps, exp_name=args.exp_name,
-                                  repo_id=args.repo_id))
+                                  repo_id=args.repo_id, seed=args.seed, decay_steps=decay,
+                                  save_interval=args.save_interval, keep_period=keep, log_interval=args.log_interval,
+                                  resume=args.resume, overwrite=args.overwrite))
     norm = Path(config.assets_dirs)/config.data.repo_id/'norm_stats.json'
     if not norm.is_file():
         raise SystemExit(f'Run norm-stats first ({norm} is missing)')
     train_module = openpi_script('train')
     import jax
 
+    schedule = config.lr_schedule
+    record = append_run_record(config, dict(
+        event='start', argv=sys.argv[1:], code=code_version(), dataset=str(dataset), repo_id=config.data.repo_id,
+        norm_stats=str(norm), norm_stats_sha256=file_sha256(norm), batch_size=config.batch_size,
+        num_train_steps=config.num_train_steps, seed=config.seed, warmup_steps=schedule.warmup_steps,
+        peak_lr=schedule.peak_lr, decay_steps=schedule.decay_steps, decay_lr=schedule.decay_lr,
+        save_interval=config.save_interval, keep_period=config.keep_period, resume=config.resume,
+        overwrite=config.overwrite, checkpoint_dir=str(config.checkpoint_dir)))
     marks, sampler, clock = LogMarks(), Sampler(), StepClock(sys.stdout)
     logging.getLogger().addHandler(marks)
     sampler.start()
     started = time.perf_counter()
     sys.stdout = clock
+    outcome = 'error'
     try:
         train_module.main(config)
+        outcome = 'finished'
     finally:
         sys.stdout = clock.stream
         sampler.stopped.set()
         sampler.join()
+        kept = sorted((p.name for p in Path(config.checkpoint_dir).iterdir() if p.is_dir()), key=lambda n: (len(n), n)) \
+            if Path(config.checkpoint_dir).exists() else []
+        append_run_record(config, dict(event=outcome, wall_s=round(time.perf_counter()-started, 1),
+                                       last_logged_step=clock.steps[-1]['step'] if clock.steps else None,
+                                       checkpoint_steps=kept))
     finished = time.perf_counter()
     stats = jax.devices()[0].memory_stats() or {}
     steps = clock.steps
     report = dict(config=config.name, exp_name=config.exp_name, batch_size=config.batch_size,
-                  num_train_steps=config.num_train_steps, dataset=str(dataset), norm_stats=str(norm),
+                  num_train_steps=config.num_train_steps, seed=config.seed, decay_steps=schedule.decay_steps,
+                  log_interval=config.log_interval, run_record=str(record), dataset=str(dataset), norm_stats=str(norm),
                   env={key: os.environ.get(key) for key in ('HF_LEROBOT_HOME', 'XLA_PYTHON_CLIENT_PREALLOCATE',
                                                              'XLA_PYTHON_CLIENT_MEM_FRACTION')},
                   wall_s=round(finished-started, 1))
     if steps:
         state_ready = marks.marks.get('Initialized train state', started)
-        durations = [b['t']-a['t'] for a, b in zip(steps, steps[1:])]
+        durations = step_seconds(steps)
         steady = durations[10:] or durations
         report.update(
             setup_s=round(state_ready-started, 1),
@@ -247,18 +339,31 @@ def train(args):
     print(json.dumps({key: value for key, value in report.items() if key != 'losses'}), flush=True)
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
     stats = sub.add_parser('norm-stats', help='compute normalization statistics with openpi for our dataset')
-    cmd = sub.add_parser('train', help='short LoRA training run through openpi scripts/train.py main(config)')
+    cmd = sub.add_parser('train', help='LoRA training through openpi scripts/train.py main(config)')
     for command in (stats, cmd):
         command.add_argument('--repo-id', default=REPO_ID, help='LeRobot dataset under $HF_LEROBOT_HOME')
     cmd.add_argument('--batch-size', type=int, required=True)
     cmd.add_argument('--steps', type=int, required=True)
     cmd.add_argument('--exp-name', required=True)
+    cmd.add_argument('--seed', type=int, default=42, help='initialization, training randomness and data order')
+    cmd.add_argument('--decay-steps', type=int, help='steps of the cosine decay (default: --steps)')
+    cmd.add_argument('--save-interval', type=int, default=SAVE_INTERVAL, help='write a checkpoint every N steps')
+    cmd.add_argument('--keep-period', type=int, default=KEEP_PERIOD,
+                     help='keep checkpoints at multiples of N besides the latest (0: only the latest)')
+    cmd.add_argument('--log-interval', type=int, default=100, help='print loss every N steps')
+    start = cmd.add_mutually_exclusive_group()
+    start.add_argument('--resume', action='store_true', help='continue from the latest checkpoint of --exp-name')
+    start.add_argument('--overwrite', action='store_true', help='delete the checkpoints of --exp-name and start again')
     cmd.add_argument('--measure', help='write the measurement report (JSON) here')
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     norm_stats(args) if args.command == 'norm-stats' else train(args)
     return 0
 

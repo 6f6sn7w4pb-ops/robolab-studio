@@ -9,7 +9,8 @@ Runs in openpi's own environment (Python 3.11 + JAX), never in the simulation ba
 The checkpoint must already be a local directory; this service never downloads anything. A checkpoint trained
 with RoboLab's LoRA config is served the same way with --config pi05_robolab_lora and its step directory, e.g.
 outputs/openpi_checkpoints/pi05_robolab_lora/<exp>/<step>; that config is not part of openpi, so it is first
-registered from scripts/openpi_robolab.py, as training does. The checkpoint carries its own norm stats.
+registered from scripts/openpi_robolab.py, as training does. The checkpoint carries its own norm stats under
+assets/<repo_id>, and the config is registered with that dataset's repo id (checkpoint_repo_id).
 
 Protocol (the client is robolab.policy.HttpPolicy, used by the 'pi05' VlaAdapter):
   GET  /health   service, protocol=1, action_space=libero_osc_7d, family=openpi, model_loaded, config, checkpoint,
@@ -380,13 +381,28 @@ def make_server(bridge, host='127.0.0.1', port=8000):
     return server
 
 
-def register_robolab_config(config_name, registry, module_path=ROBOLAB_CONFIGS):
+def checkpoint_repo_id(checkpoint):
+    """The dataset a RoboLab checkpoint was trained on: the one assets/<repo_id>/norm_stats.json it carries.
+
+    openpi's create_trained_policy reads the norm stats from <checkpoint>/assets/<the config's repo id>, so serving a
+    checkpoint trained on robolab/lab_2k_train needs a config made with that repo id, not the default one."""
+    assets = Path(checkpoint)/'assets'
+    found = sorted(str(path.parent.relative_to(assets)) for path in assets.rglob('norm_stats.json')) \
+        if assets.is_dir() else []
+    if len(found) != 1:
+        raise SystemExit(f'{checkpoint} should carry the norm stats of exactly one dataset under assets/, '
+                         f'found {found or "none"}')
+    return found[0]
+
+
+def register_robolab_config(config_name, registry, module_path=ROBOLAB_CONFIGS, repo_id=None):
     """Add a RoboLab training config to openpi's config registry so its checkpoints can be served.
 
     openpi looks configs up in openpi.training.config._CONFIGS_DICT. Our LoRA configs are not in openpi's source:
     scripts/openpi_robolab.py builds them (make_config) and adds them at run time (register) for training, and
     serving a checkpoint trained with one needs the same config. Configs openpi already has (pi05_libero) never
-    get here. The checkpoint carries its own norm stats, so only the model and data settings matter.
+    get here. The checkpoint carries its own norm stats under assets/<repo_id>; repo_id (checkpoint_repo_id) makes
+    the config look for them there. Otherwise only the model and data settings matter.
     """
     import importlib.util
 
@@ -401,7 +417,8 @@ def register_robolab_config(config_name, registry, module_path=ROBOLAB_CONFIGS):
                          f'defined in {module_path}')
     if config_name in registry:
         return registry[config_name]
-    return module.register(module.make_config())   # openpi_robolab.register adds it to openpi's registry
+    settings = dict(repo_id=repo_id) if repo_id else {}
+    return module.register(module.make_config(**settings))   # openpi_robolab.register adds it to openpi's registry
 
 
 def load_openpi_policy(config_name, checkpoint):
@@ -409,7 +426,7 @@ def load_openpi_policy(config_name, checkpoint):
     from openpi.training import config as openpi_config
 
     if config_name not in openpi_config._CONFIGS_DICT:
-        register_robolab_config(config_name, openpi_config._CONFIGS_DICT)
+        register_robolab_config(config_name, openpi_config._CONFIGS_DICT, repo_id=checkpoint_repo_id(checkpoint))
     config = openpi_config.get_config(config_name)
     if not isinstance(config.data, openpi_config.LeRobotLiberoDataConfig):
         raise SystemExit(f'{config_name} is not a LIBERO-format openpi config; this bridge serves {ACTION_SPACE} only')

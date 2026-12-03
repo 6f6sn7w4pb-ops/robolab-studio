@@ -1,5 +1,7 @@
 """openpi bridge service and the pi05 adapter with a fake policy: no GPU, JAX or openpi needed."""
+import contextlib
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -494,8 +496,8 @@ FAKE_TRAINING_CONFIGS = '''
 CONFIG_NAME = 'pi05_robolab_lora'
 
 
-def make_config():
-    return dict(name=CONFIG_NAME, model='pi05 + LoRA')
+def make_config(repo_id='robolab/p4d_v1_train'):
+    return dict(name=CONFIG_NAME, model='pi05 + LoRA', repo_id=repo_id)
 
 
 def register(config):
@@ -515,7 +517,26 @@ class ConfigRegistrationTests(unittest.TestCase):
 
     def test_robolab_config_is_built_and_registered(self):
         config = bridge.register_robolab_config('pi05_robolab_lora', {}, self.module)
-        self.assertEqual(config, dict(name='pi05_robolab_lora', model='pi05 + LoRA', registered=True))
+        self.assertEqual(config, dict(name='pi05_robolab_lora', model='pi05 + LoRA', repo_id='robolab/p4d_v1_train',
+                                      registered=True))
+
+    def test_config_is_made_for_the_dataset_the_checkpoint_was_trained_on(self):
+        config = bridge.register_robolab_config('pi05_robolab_lora', {}, self.module, repo_id='robolab/lab_2k_train')
+        self.assertEqual(config['repo_id'], 'robolab/lab_2k_train')
+
+    def test_checkpoint_names_its_dataset_by_the_norm_stats_it_carries(self):
+        checkpoint = self.directory/'m1'/'29999'
+        stats = checkpoint/'assets'/'robolab'/'lab_2k_train'/'norm_stats.json'
+        stats.parent.mkdir(parents=True)
+        stats.write_text('{}')
+        self.assertEqual(bridge.checkpoint_repo_id(checkpoint), 'robolab/lab_2k_train')
+        other = checkpoint/'assets'/'robolab'/'p4d_v1_train'/'norm_stats.json'
+        other.parent.mkdir(parents=True)
+        other.write_text('{}')
+        with self.assertRaises(SystemExit):      # two datasets: which one the model was trained on is unclear
+            bridge.checkpoint_repo_id(checkpoint)
+        with self.assertRaises(SystemExit):      # none
+            bridge.checkpoint_repo_id(self.directory/'empty')
 
     def test_a_registered_config_is_reused(self):
         existing = object()
@@ -535,6 +556,50 @@ class ConfigRegistrationTests(unittest.TestCase):
         spec.loader.exec_module(module)   # no openpi import at module level
         self.assertEqual(module.CONFIG_NAME, 'pi05_robolab_lora')
         self.assertTrue(callable(module.make_config) and callable(module.register))
+        self.assertIn('repo_id', inspect.signature(module.make_config).parameters)
+
+
+def load_training_script():
+    spec = importlib.util.spec_from_file_location('openpi_robolab_rules', bridge.ROBOLAB_CONFIGS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)   # no openpi import at module level
+    return module
+
+
+@unittest.skipUnless(bridge.ROBOLAB_CONFIGS.is_file(), 'scripts/openpi_robolab.py not in this checkout')
+class FormalTrainingRuleTests(unittest.TestCase):
+    """LAB_MASTER_PLAN 14.2: seed, resume, decay over the whole run, checkpoint keeping (no openpi needed)."""
+
+    def setUp(self):
+        self.script = load_training_script()
+
+    def test_defaults_follow_the_formal_training_rules(self):
+        args = self.script.build_parser().parse_args(
+            ['train', '--batch-size', '32', '--steps', '30000', '--exp-name', 'm1'])
+        self.assertEqual((args.seed, args.save_interval, args.keep_period, args.decay_steps, args.log_interval),
+                         (42, 1000, 10000, None, 100))
+        self.assertEqual((args.resume, args.overwrite), (False, False))
+        self.assertEqual(self.script.schedule_steps(30000), (30000, 10000))
+
+    def test_resume_and_overwrite_exclude_each_other(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.script.build_parser().parse_args(['train', '--batch-size', '32', '--steps', '30000',
+                                                   '--exp-name', 'm1', '--resume', '--overwrite'])
+
+    def test_decay_must_outlast_the_warm_up(self):
+        with self.assertRaises(SystemExit):   # optax raises ValueError for a 300-step decay after 1,000 warm-up steps
+            self.script.schedule_steps(300)
+        self.assertEqual(self.script.schedule_steps(300, decay_steps=30000), (30000, 10000))
+
+    def test_kept_checkpoints_must_be_written_ones(self):
+        self.assertEqual(self.script.schedule_steps(30000, keep_period=2000), (30000, 2000))
+        self.assertEqual(self.script.schedule_steps(30000, keep_period=0), (30000, None))
+        with self.assertRaises(SystemExit):
+            self.script.schedule_steps(30000, keep_period=2500)
+
+    def test_step_time_divides_by_the_steps_between_log_lines(self):
+        steps = [dict(step=0, t=0.0), dict(step=100, t=510.0), dict(step=200, t=1020.0)]
+        self.assertEqual(self.script.step_seconds(steps), [5.1, 5.1])
 
 
 class Pi05AdapterTests(ServerCase):
