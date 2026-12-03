@@ -19,6 +19,11 @@
 set -u
 RUN_DIR=${1:?RUN_DIR}; DATASET=${2:?DATASET}; OUT_ROOT=${3:?OUT_ROOT}
 SPLITS=${4:-validation}; WORKERS=${5:-3}; PORT=${6:-8000}
+# absolute paths, taken relative to the caller's directory: the bridge runs from OPENPI_ROOT and the evaluation from
+# the repository root, so a relative path would point somewhere else in each of them
+RUN_DIR=$(realpath -e "$RUN_DIR") || exit 1
+DATASET=$(realpath -e "$DATASET") || exit 1
+OUT_ROOT=$(realpath -m "$OUT_ROOT")
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 : "${OPENPI_ROOT:?set OPENPI_ROOT to the openpi checkout (source the lab environment script first)}"
 cd "$ROOT"
