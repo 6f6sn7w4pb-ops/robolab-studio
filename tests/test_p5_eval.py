@@ -148,6 +148,18 @@ class MetricTests(unittest.TestCase):
         summary = summarize(group+[record(split='test_instance', phrasing='held_out')])
         self.assertEqual(set(summary['by_split']), {'test_instance', 'test_unseen'})
         self.assertIn('test_instance/held_out', summary['by_split_phrasing'])
+        self.assertNotIn('by_category', summary)                 # P4 cases have no category
+
+    def test_lab_summaries_group_by_category_and_part(self):
+        rows = [record(split='test_category', part='cap', success=True), record(split='test_category', part='body'),
+                record(split='test_part', part='rim', success=True)]
+        for row, category in zip(rows, ('spray_can', 'spray_can', 'mug')):
+            row['case']['category'] = category
+        summary = summarize(rows)
+        self.assertEqual({name: stats['episodes'] for name, stats in summary['by_category'].items()},
+                         {'mug': 1, 'spray_can': 2})
+        self.assertEqual({name: stats['success']['count'] for name, stats in summary['by_category_part'].items()},
+                         {'mug/rim': 1, 'spray_can/body': 0, 'spray_can/cap': 1})
 
     def test_physics_identity_of_pre_p5b_reference_reports(self):
         old = dict(identical=False, outcome_equal=True, reference_ticks=222, compared=dict(action=222),

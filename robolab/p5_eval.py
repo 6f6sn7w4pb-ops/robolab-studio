@@ -621,12 +621,16 @@ def summarize(rows):
             groups.setdefault(key(row), []).append(row)
         return {name: group_stats(group) for name, group in sorted(groups.items())}
 
-    return dict(overall=group_stats(rows),
-                by_split=by(lambda row: row['case']['split']),
-                by_family=by(lambda row: row['case']['family']),
-                by_part=by(lambda row: row['case']['part']),
-                by_phrasing=by(lambda row: row['case']['instruction']['phrasing']),
-                by_split_phrasing=by(lambda row: row['case']['split']+'/'+row['case']['instruction']['phrasing']))
+    summary = dict(overall=group_stats(rows),
+                   by_split=by(lambda row: row['case']['split']),
+                   by_family=by(lambda row: row['case']['family']),
+                   by_part=by(lambda row: row['case']['part']),
+                   by_phrasing=by(lambda row: row['case']['instruction']['phrasing']),
+                   by_split_phrasing=by(lambda row: row['case']['split']+'/'+row['case']['instruction']['phrasing']))
+    if rows and all('category' in row['case'] for row in rows):         # lab datasets (design section 8)
+        summary.update(by_category=by(lambda row: row['case']['category']),
+                       by_category_part=by(lambda row: row['case']['category']+'/'+row['case']['part']))
+    return summary
 
 
 def read_json(path):

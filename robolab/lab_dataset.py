@@ -16,14 +16,30 @@ any machine and its digest identifies it. The plan says what to record; the buil
   robot table are impossible) with the next reserve, so the dataset stays reproducible. One reserve in a
   10-scene group was not enough in the first a0 collection.
 - The generic teacher picks corrections from the case id, so the plan already knows which cases get one.
+
+Phase A5 adds the plans of the ten categories (design 3.4), LAB_PLANS:
+- 'lab_test' holds the three test splits and the blocked controls; it is collected first and never changes.
+  'lab_2k' holds the 2,000 training and 120 validation episodes; a later 5,000-episode plan keeps its keys.
+  A development plan is checked against the test plan: no object instance or layout appears in both.
+- Objects group by category (a mug's family is drawn with the instance); the stepped bar keeps its three
+  families. Test splits plan seen and held-out phrasing as separate groups, so a scene the teacher cannot
+  grasp is replaced by a reserve with the same phrasing and every cell keeps its size.
+- Reserves follow the share of scenes the teacher completed in the phase A acceptance runs (SCENE_YIELD): enough
+  that a group falls short with probability below 1 - RESERVE_CONFIDENCE. Reserves are recorded only when needed.
+- The legacy plans ('a0', 'smoke') are the stepped bar alone and stay byte for byte as they were.
 """
 from dataclasses import asdict, dataclass, replace
+from functools import lru_cache
 import hashlib
+import itertools
 import json
 import math
 
+import numpy as np
+
 from .grasp_teacher import correction_settings
-from .lab_sampling import LAB_SCENE_SEED, SamplingSettings, keep_out_clearance, sample_lab_scene
+from .lab_sampling import (LAB_SCENE_SEED, SamplingSettings, keep_out_clearance, sample_lab_scene,
+                           sample_object_scene)
 from .lab_scene import LabObstacle
 from .p4_dataset import uniform
 
@@ -54,6 +70,8 @@ PART_NAMES = {
     'rim': (('rim',), ('lip',)),
 }
 HELD_OUT_PART_TYPES = ('rim',)          # design 3.5: never asked in training or validation
+# Templates that would repeat a part name ('Raise the mug, gripping it by the grip.') are not used with it.
+TEMPLATE_AVOIDS = {'Raise the {object}, gripping it by the {part}.': ('grip',)}
 
 
 @dataclass(frozen=True)
@@ -69,6 +87,16 @@ class Category:
 CATEGORIES = {
     'stepped_bar': Category('stepped_bar', 'bar', ('box_step', 'cylinder_step', 'ellipsoid_step'), False,
                             ('thick', 'thin')),
+    # Design 3.4: parametric objects (robolab.objects). They group by category, so no families here.
+    'mug': Category('mug', 'mug', (), False, ('handle', 'body'), ('rim',)),
+    'tumbler': Category('tumbler', 'tumbler', (), False, ('body',), ('rim',)),
+    'bottle': Category('bottle', 'bottle', (), False, ('cap', 'neck')),
+    'hammer': Category('hammer', 'hammer', (), False, ('handle', 'head')),
+    'frying_pan': Category('frying_pan', 'frying pan', (), False, ('handle',)),
+    'flashlight': Category('flashlight', 'flashlight', (), False, ('head', 'handle')),
+    'spray_can': Category('spray_can', 'spray can', (), True, ('cap', 'body')),
+    'saucepan': Category('saucepan', 'saucepan', (), True, ('handle',)),
+    'dumbbell': Category('dumbbell', 'dumbbell', (), True, ('handle',)),
 }
 
 # Scenes per (category, family, split) for the named plans. 'a0' exercises the whole pipeline with the
@@ -77,6 +105,53 @@ PLAN_COUNTS = {
     'a0': {'train': 30, 'validation': 4, 'test_instance': 10},
     'smoke': {'train': 2, 'validation': 1, 'test_instance': 2},     # a few minutes, for pipeline checks
 }
+# Phase A5 plans: scenes per (category, split) group, the stepped bar's per family. A test split's count is
+# split evenly into a seen and a held-out phrasing group. Design 6.1: 2,000 training episodes, about the same
+# number per category (a scene asks two parts, the tumbler and the frying pan one), and 120 validation episodes.
+# Design 6.2: test_instance 120, test_category 240 (80 per category) and test_part 120 (rim of mugs and tumblers).
+LAB_PLANS = {
+    'lab_test': {
+        'stepped_bar': {'test_instance': 2},
+        'mug': {'test_instance': 8, 'test_part': 60},
+        'tumbler': {'test_instance': 22, 'test_part': 60},
+        'bottle': {'test_instance': 8},
+        'hammer': {'test_instance': 8},
+        'frying_pan': {'test_instance': 22},
+        'flashlight': {'test_instance': 8},
+        'spray_can': {'test_category': 40},
+        'saucepan': {'test_category': 80},
+        'dumbbell': {'test_category': 80},
+    },
+    'lab_2k': {
+        'stepped_bar': {'train': 48, 'validation': 3},
+        'mug': {'train': 143, 'validation': 9},
+        'tumbler': {'train': 284, 'validation': 15},
+        'bottle': {'train': 143, 'validation': 9},
+        'hammer': {'train': 143, 'validation': 9},
+        'frying_pan': {'train': 284, 'validation': 15},
+        'flashlight': {'train': 143, 'validation': 9},
+    },
+    'smoke_lab': {                          # every category through the whole pipeline in a few minutes
+        'stepped_bar': {'train': 1},
+        'mug': {'train': 1, 'test_part': 2},
+        'tumbler': {'train': 1, 'validation': 1, 'test_part': 2},
+        'bottle': {'train': 1},
+        'hammer': {'train': 1, 'test_instance': 2},
+        'frying_pan': {'train': 1},
+        'flashlight': {'train': 1},
+        'spray_can': {'test_category': 2},
+        'saucepan': {'test_category': 2},
+        'dumbbell': {'test_category': 2},
+    },
+}
+TEST_PLAN = {'lab_2k': 'lab_test'}     # development plan -> the test plan it must not share instances with
+# Share of scenes whose every case the teacher completed in the phase A acceptance runs (200 scenes per part,
+# the product over a scene's parts; the stepped bar from the a0 collection), lowered by about five points.
+SCENE_YIELD = {'stepped_bar': .85, 'mug': .75, 'tumbler': .90, 'bottle': .90, 'hammer': .85, 'frying_pan': .90,
+               'flashlight': .70, 'spray_can': .90, 'saucepan': .90, 'dumbbell': .85}
+RIM_YIELD = .90                         # mug rim 99.5%, tumbler rim 100%
+RESERVE_CONFIDENCE = .999
+PART_CENTRED_M = .01                    # a part centred this close to the footprint's middle takes the object's heading
 BALANCE_MIN_EPISODES = 40               # direction balance is checked for groups at least this large
 CONTROL_CASES = (('box_step', 'thin'), ('box_step', 'thick'), ('cylinder_step', 'thin'), ('ellipsoid_step', 'thick'))
 
@@ -121,6 +196,8 @@ def canonical_digest(value):
 
 
 def shape_id(scene):
+    if hasattr(scene, 'target'):
+        return canonical_digest([scene.category, scene.family, asdict(scene.target)])
     return canonical_digest([scene.family, asdict(scene.bar)])
 
 
@@ -130,8 +207,20 @@ def layout_id(scene):
 
 
 def part_heading_deg(scene, part):
-    """Direction of a stepped-bar part from the bar's origin, world degrees (thick end at the local -x)."""
-    return (scene.yaw_deg+(180. if part == 'thick' else 0.)) % 360.
+    """World direction of a part, degrees. A stepped bar's from the bar's origin (thick end at the local -x). An
+    object's from the middle of its footprint to the centre of the part's geoms, or the object's own +x when the
+    part is centred (within PART_CENTRED_M: a tumbler's body, a bottle's cap, a dumbbell's grip)."""
+    if not hasattr(scene, 'target'):
+        return (scene.yaw_deg+(180. if part == 'thick' else 0.)) % 360.
+    target = scene.target
+    names = {name for name, part_type, _ in target.parts if part_type == part}
+    geoms = [geom for geom in target.geoms() if geom.part in names]
+    volumes = np.array([geom.volume() for geom in geoms])
+    centre = volumes @ np.array([geom.pos for geom in geoms], float)/volumes.sum()
+    low, high = target.bounds()
+    offset = centre[:2]-(low[:2]+high[:2])/2
+    local = math.degrees(math.atan2(offset[1], offset[0])) if math.hypot(*offset) >= PART_CENTRED_M else 0.
+    return (scene.yaw_deg+local) % 360.
 
 
 def sector(scene, part):
@@ -149,13 +238,17 @@ def _names(part, phrasing):
 
 def scene_cases(seed, category, scene, parts, phrasing, role):
     """One case per part, sharing the template and the name style (only the part word differs)."""
-    pool = TEMPLATES[phrasing]
-    template = pool[min(int(uniform(seed, scene.scene_id, 'template', 0, len(pool))), len(pool)-1)]
     style = uniform(seed, scene.scene_id, 'name_style', 0, 1)
-    cases = []
+    chosen = {}
     for part in parts:
         names = _names(part, phrasing)
-        name = names[min(int(style*len(names)), len(names)-1)]
+        chosen[part] = names[min(int(style*len(names)), len(names)-1)]
+    pool = [template for template in TEMPLATES[phrasing]
+            if not set(TEMPLATE_AVOIDS.get(template, ())) & set(chosen.values())]
+    template = pool[min(int(uniform(seed, scene.scene_id, 'template', 0, len(pool))), len(pool)-1)]
+    cases = []
+    for part in parts:
+        name = chosen[part]
         identifier = case_id(scene.scene_id, part)
         cases.append(LabCase(identifier, scene, category.name, part,
                              template.format(object=category.noun, part=name), phrasing, template, name, role,
@@ -184,11 +277,63 @@ def _wanted_splits(category, counts):
         yield split, count
 
 
+@lru_cache(maxsize=None)
+def reserve_count(planned, scene_yield, confidence=RESERVE_CONFIDENCE):
+    """Fewest reserve scenes (at least RESERVE_MIN) with which `planned` usable scenes are found with probability
+    `confidence`, when each scene is usable with probability `scene_yield`."""
+    for reserves in itertools.count(RESERVE_MIN):
+        total = planned+reserves
+        enough = math.fsum(math.comb(total, k)*scene_yield**k*(1-scene_yield)**(total-k)
+                           for k in range(planned, total+1))
+        if enough >= confidence:
+            return reserves
+
+
+def scene_yield(category, split):
+    return RIM_YIELD if split == 'test_part' else SCENE_YIELD[category.name]
+
+
+def group_prefixes(category, split, phrasing):
+    """Scene key prefixes of one (category, split, phrasing) group: one per stepped-bar family."""
+    middle = f'{split}/{phrasing}' if split in TEST_SPLITS else split
+    return [f'{category.name}/{family}/{middle}' for family in category.families] or [f'{category.name}/{middle}']
+
+
+def lab_plan_cases(name, seed=LAB_SCENE_SEED, settings=SamplingSettings()):
+    """Cases (planned and reserve) and controls of a phase A5 plan (LAB_PLANS)."""
+    cases = []
+    for category_name, splits in LAB_PLANS[name].items():
+        category = CATEGORIES[category_name]
+        for split, count in splits.items():
+            phrasings = ('seen', 'held_out') if split in TEST_SPLITS else ('seen',)
+            if count % len(phrasings):
+                raise ValueError(f'{name}: {category_name}/{split} must split evenly into seen and held-out phrasing')
+            planned = count//len(phrasings)
+            total = planned+reserve_count(planned, scene_yield(category, split))
+            for phrasing in phrasings:
+                for prefix in group_prefixes(category, split, phrasing):
+                    for index in range(total):
+                        key = f'{prefix}/{index}'
+                        held_out = phrasing == 'held_out'
+                        if category.families:
+                            scene = sample_lab_scene(key, prefix.split('/')[1], split, seed=seed, settings=settings,
+                                                     held_out_phrasing=held_out)
+                        else:
+                            scene = sample_object_scene(key, category.name, split, seed=seed, settings=settings,
+                                                        held_out_phrasing=held_out)
+                        cases += scene_cases(seed, category, scene, _paired_parts(category, split, index), phrasing,
+                                             'planned' if index < planned else 'reserve')
+    tests = any(split in TEST_SPLITS for splits in LAB_PLANS[name].values() for split in splits)
+    return cases, blocked_controls(seed, settings) if tests else []
+
+
 def plan_cases(name='a0', seed=LAB_SCENE_SEED, settings=SamplingSettings(), counts=None):
     """Cases (planned and reserve) and controls of a named plan."""
+    if name in LAB_PLANS:
+        return lab_plan_cases(name, seed, settings)
     counts = counts or PLAN_COUNTS[name]
     cases = []
-    for category in CATEGORIES.values():
+    for category in (CATEGORIES['stepped_bar'],):           # the legacy plans
         for family in category.families:
             for split, count in _wanted_splits(category, counts):
                 reserves = max(RESERVE_MIN, math.ceil(count*RESERVE_SHARE))
@@ -260,6 +405,7 @@ def audit_plan(cases, controls=()):
 
     held_out_names = {name for seen, held in PART_NAMES.values() for name in held}
     held_out_templates = set(TEMPLATES['held_out'])
+    held_out_nouns = {category.noun for category in CATEGORIES.values() if category.held_out}
     for case in cases:
         category = CATEGORIES.get(case.category)
         if category is None:
@@ -275,6 +421,8 @@ def audit_plan(cases, controls=()):
                     or any(name in words for name in held_out_names)
                     or any(name in words for part in HELD_OUT_PART_TYPES for name in sum(PART_NAMES[part], ()))):
                 raise ValueError('Held-out phrasing or part leaks into development data: '+case.case_id)
+            if any(noun in words for noun in held_out_nouns):
+                raise ValueError('A held-out category name leaks into development data: '+case.case_id)
         if case.split == 'test_part' and case.part not in category.held_out_parts:
             raise ValueError('test_part must ask a held-out part type: '+case.case_id)
         if case.split == 'test_category' and not category.held_out:
@@ -312,17 +460,37 @@ def audit_plan(cases, controls=()):
     for key, counts in by_split['train']['direction_sectors'].items():
         if sum(counts) >= BALANCE_MIN_EPISODES and min(counts) < .1*sum(counts):
             raise ValueError(f'Training directions are unbalanced for {key}: {counts}')
+    used = {case.category for case in list(cases)+list(controls)}
     return dict(by_split=by_split, scenes=len(scenes), controls=len(controls),
-                categories={name: dict(asdict(category)) for name, category in CATEGORIES.items()})
+                categories={name: dict(asdict(category)) for name, category in CATEGORIES.items() if name in used})
+
+
+def audit_separation(cases, test_cases):
+    """A development plan shares no scene, object instance or layout with the test plan."""
+    def keys(selected):
+        scenes = {case.scene.scene_id: case.scene for case in selected}.values()
+        return ({scene.scene_id for scene in scenes}, {shape_id(scene) for scene in scenes},
+                {layout_id(scene) for scene in scenes})
+
+    for kind, mine, theirs in zip(('scene', 'object instance', 'layout'), keys(cases), keys(test_cases)):
+        if mine & theirs:
+            raise ValueError(f'A {kind} of the development plan is also in the test plan')
 
 
 def plan_document(name='a0', seed=LAB_SCENE_SEED, settings=SamplingSettings()):
     cases, controls = plan_cases(name, seed, settings)
     audit = audit_plan(cases, controls)
-    document = dict(schema=PLAN_SCHEMA, plan=name, seed=seed, settings=asdict(settings),
-                    counts=PLAN_COUNTS[name], reserve_share=RESERVE_SHARE, reserve_min=RESERVE_MIN, templates=TEMPLATES,
-                    part_names={part: dict(seen=list(names[0]), held_out=list(names[1]))
-                                for part, names in PART_NAMES.items()},
+    if name in LAB_PLANS:
+        if name in TEST_PLAN:
+            audit_separation(cases, plan_cases(TEST_PLAN[name], seed, settings)[0])
+        counts = dict(counts=LAB_PLANS[name], scene_yield=SCENE_YIELD, rim_yield=RIM_YIELD,
+                      reserve_confidence=RESERVE_CONFIDENCE, reserve_min=RESERVE_MIN,
+                      separate_from=TEST_PLAN.get(name), template_avoids=TEMPLATE_AVOIDS)
+    else:
+        counts = dict(counts=PLAN_COUNTS[name], reserve_share=RESERVE_SHARE, reserve_min=RESERVE_MIN)
+    document = dict(schema=PLAN_SCHEMA, plan=name, seed=seed, settings=asdict(settings), **counts,
+                    templates=TEMPLATES, part_names={part: dict(seen=list(names[0]), held_out=list(names[1]))
+                                                     for part, names in PART_NAMES.items()},
                     held_out_part_types=list(HELD_OUT_PART_TYPES), audit=audit,
                     cases=[case.describe() for case in cases], controls=[case.describe() for case in controls])
     document['plan_sha256'] = canonical_digest(document)

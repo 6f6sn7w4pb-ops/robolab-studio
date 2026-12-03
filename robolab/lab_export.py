@@ -39,9 +39,10 @@ STATE_FRAME = 'robot0_base'
 STATE_NAMES = ('eef_pos_x', 'eef_pos_y', 'eef_pos_z', 'eef_axis_angle_x', 'eef_axis_angle_y',
                'eef_axis_angle_z', 'gripper_qpos_finger1', 'gripper_qpos_finger2')
 ACTION_NAMES = ('dx', 'dy', 'dz', 'rx', 'ry', 'rz', 'gripper')
-# Every segment the recorder ('settle') and the generic teacher write; an unknown name stops the export.
+# Every segment the recorder ('settle') and the generic teacher write; an unknown name stops the export. Ids are
+# fixed: new segments go at the end ('arrival_wait', A3b: objects wait for the gripper before closing).
 SEGMENTS = ('settle', 'rise', 'transit', 'approach', 'descend', 'close', 'lift', 'hold',
-            'correction_deviate', 'correction_recover')
+            'correction_deviate', 'correction_recover', 'arrival_wait')
 SEGMENT_IDS = {name: index for index, name in enumerate(SEGMENTS)}
 NO_PART, SEVERAL_PARTS = -1, -2
 TABLE_SURFACE = 0                 # nearest_surface id: 0 the object table plane, 1+k obstacle k

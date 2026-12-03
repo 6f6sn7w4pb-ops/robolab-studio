@@ -5,7 +5,7 @@ Rules:
 - A scene is usable when every case of it (the pair) is recorded, verified by replay byte for byte, and
   usable (the teacher did not refuse, succeeded, a grasp-stable tick exists, and the arm and hand never
   touched a table or an obstacle). One unusable case drops the whole scene, so pairs stay intact.
-- Each (category, family, split) group keeps its first usable scenes in plan order until it has as many as
+- Each group (see groups()) keeps its first usable scenes in plan order until it has as many as
   planned. Collection runs in rounds: the planned scenes first, then just enough reserve scenes in order.
   Whether a scene is usable does not depend on order or workers, so the selection is reproducible.
 - Controls are recorded once; they are expected to fail (the teacher refuses to reach a blocked part).
@@ -42,10 +42,12 @@ def load_plan(root):
 
 
 def groups(cases):
-    """{group key: [(scene id, [cases]), ...]} in plan order, and the planned scene count per group."""
+    """{group key: [(scene id, [cases]), ...]} in plan order, and the planned scene count per group. A group is
+    the scene key without its index: category, the stepped bar's family, split and, in the phase A5 plans' test
+    splits, phrasing (a mug's drawn handle family does not split its group)."""
     by_group, planned = {}, Counter()
     for case in cases:
-        key = f'{case.category}/{case.scene.family}/{case.split}'
+        key = case.scene.scene_id.rsplit('/', 1)[0]
         scenes = by_group.setdefault(key, {})
         scenes.setdefault(case.scene.scene_id, []).append(case)
         if case.role == 'planned' and len(scenes[case.scene.scene_id]) == 1:
