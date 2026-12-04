@@ -151,6 +151,9 @@ def sheet(out, category, rows, path):
         text = f"{rows[i]['key']}  {size[0]:.1f} x {size[1]:.1f} x {size[2]:.1f} cm"
         if 'handle_style' in o:
             text += f"  {o['handle_style']} handle"
+        if 'top_kinds' in o:                     # phase C draft: the cluster's askable parts
+            text += '  ' + ', '.join(kind.replace('_', ' ') for kind in o['top_kinds'] if kind) \
+                + (', side arm' if o['side_arm_m'] else '')
         draw.text((x+6, y+6), text, fill='black')
     for i, tile in enumerate(camera):
         x = i*TILE[0]+(TILE[0]-TILE[1])//2

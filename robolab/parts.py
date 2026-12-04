@@ -24,6 +24,21 @@ PART_TYPES = {
     'cap': ('cap', '盖子'),
     'neck': ('neck', '颈部'),
     'rim': ('rim', '口沿'),
+    # Phase C draft (DATA_GENERATOR_DESIGN_BC.md): parts named by geometry
+    'long_arm': ('long arm', '长臂'),
+    'short_arm': ('short arm', '短臂'),
+    'knob': ('knob', '旋钮'),
+    'base': ('base', '底座'),
+    'round_peg': ('round peg', '圆销'),
+    'square_peg': ('square peg', '方销'),
+    'top_tier': ('top tier', '顶层'),
+    'middle_tier': ('middle tier', '中层'),
+    'bottom_tier': ('bottom tier', '底层'),
+    'ball': ('ball', '球'),
+    'round_post': ('round post', '圆柱'),
+    'square_post': ('square post', '方柱'),
+    'cube': ('cube', '方块'),
+    'side_arm': ('side arm', '侧臂'),
     # Geoms that belong to no askable part (a mug's bottom disk). Never asked for.
     'other': ('other', '其他部分'),
 }
