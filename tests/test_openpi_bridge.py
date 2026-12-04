@@ -494,10 +494,11 @@ class SeededNoiseTests(ServerCase):
 
 FAKE_TRAINING_CONFIGS = '''
 CONFIG_NAME = 'pi05_robolab_lora'
+CONFIG_NAMES = {CONFIG_NAME: (), 'pi05_robolab_lora_m2': ('expected_contact',)}
 
 
-def make_config(repo_id='robolab/p4d_v1_train'):
-    return dict(name=CONFIG_NAME, model='pi05 + LoRA', repo_id=repo_id)
+def make_config(name=CONFIG_NAME, repo_id='robolab/p4d_v1_train'):
+    return dict(name=name, model='pi05 + LoRA', repo_id=repo_id)
 
 
 def register(config):
@@ -519,6 +520,10 @@ class ConfigRegistrationTests(unittest.TestCase):
         config = bridge.register_robolab_config('pi05_robolab_lora', {}, self.module)
         self.assertEqual(config, dict(name='pi05_robolab_lora', model='pi05 + LoRA', repo_id='robolab/p4d_v1_train',
                                       registered=True))
+
+    def test_m2_and_m3_configs_are_served_like_m1(self):
+        config = bridge.register_robolab_config('pi05_robolab_lora_m2', {}, self.module, repo_id='robolab/lab_2k_train')
+        self.assertEqual((config['name'], config['repo_id']), ('pi05_robolab_lora_m2', 'robolab/lab_2k_train'))
 
     def test_config_is_made_for_the_dataset_the_checkpoint_was_trained_on(self):
         config = bridge.register_robolab_config('pi05_robolab_lora', {}, self.module, repo_id='robolab/lab_2k_train')
@@ -559,6 +564,42 @@ class ConfigRegistrationTests(unittest.TestCase):
         self.assertIn('repo_id', inspect.signature(module.make_config).parameters)
 
 
+def load_aux_module():
+    spec = importlib.util.spec_from_file_location('openpi_robolab_aux', ROOT/'scripts'/'openpi_robolab_aux.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class AuxiliaryTargetTests(unittest.TestCase):
+    """M2 and M3 append a per-frame field to the action chunk; inference keeps the first 7 dimensions."""
+
+    def setUp(self):
+        self.aux = load_aux_module()
+
+    def test_fields_follow_the_robot_actions_in_order(self):
+        actions = np.arange(70, dtype=np.float32).reshape(10, 7)
+        contact = np.arange(60, dtype=np.float32).reshape(10, 6)+1000
+        centre = np.arange(30, dtype=np.float32).reshape(10, 3)+2000
+        data = dict(actions=actions, expected_contact=contact, part_center=centre, prompt='p')
+        out = self.aux.AppendToActions(('expected_contact', 'part_center'))(data)
+        self.assertEqual(out['actions'].shape, (10, 16))
+        np.testing.assert_array_equal(out['actions'][:, :7], actions)
+        np.testing.assert_array_equal(out['actions'][:, 7:13], contact)
+        np.testing.assert_array_equal(out['actions'][:, 13:], centre)
+        self.assertEqual(sorted(out), ['actions', 'prompt'])       # the fields are consumed
+        self.assertEqual(sorted(data), ['actions', 'expected_contact', 'part_center', 'prompt'])   # input untouched
+
+    def test_chunks_must_line_up(self):
+        data = dict(actions=np.zeros((10, 7), np.float32), expected_contact=np.zeros((9, 6), np.float32))
+        with self.assertRaises(ValueError):
+            self.aux.AppendToActions(('expected_contact',))(data)
+
+    def test_robot_actions_stay_first(self):
+        self.assertEqual(self.aux.ROBOT_ACTION_DIM, 7)
+        self.assertEqual(self.aux.AUX_FIELDS, {'expected_contact': 6, 'part_center': 3})
+
+
 def load_training_script():
     spec = importlib.util.spec_from_file_location('openpi_robolab_rules', bridge.ROBOLAB_CONFIGS)
     module = importlib.util.module_from_spec(spec)
@@ -596,6 +637,18 @@ class FormalTrainingRuleTests(unittest.TestCase):
         self.assertEqual(self.script.schedule_steps(30000, keep_period=0), (30000, None))
         with self.assertRaises(SystemExit):
             self.script.schedule_steps(30000, keep_period=2500)
+
+    def test_each_compared_model_has_its_own_config_and_field(self):
+        self.assertEqual(self.script.MODELS, {'m1': ('pi05_robolab_lora', ()),
+                                              'm2': ('pi05_robolab_lora_m2', ('expected_contact',)),
+                                              'm3': ('pi05_robolab_lora_m3', ('part_center',))})
+        args = self.script.build_parser().parse_args(['norm-stats', '--repo-id', 'robolab/lab_2k_train'])
+        self.assertEqual(args.model, 'm1')
+        args = self.script.build_parser().parse_args(['train', '--model', 'm2', '--batch-size', '32', '--steps',
+                                                      '30000', '--exp-name', 'm2'])
+        self.assertEqual(args.model, 'm2')
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.script.build_parser().parse_args(['norm-stats', '--model', 'm9'])
 
     def test_step_time_divides_by_the_steps_between_log_lines(self):
         steps = [dict(step=0, t=0.0), dict(step=100, t=510.0), dict(step=200, t=1020.0)]

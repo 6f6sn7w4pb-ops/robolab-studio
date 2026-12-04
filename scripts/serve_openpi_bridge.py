@@ -411,14 +411,15 @@ def register_robolab_config(config_name, registry, module_path=ROBOLAB_CONFIGS, 
     spec = importlib.util.spec_from_file_location('openpi_robolab', module_path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    known = getattr(module, 'CONFIG_NAME', None)
-    if config_name != known:
-        raise SystemExit(f'{config_name} is neither an openpi config nor the RoboLab config {known!r} '
+    known = sorted(getattr(module, 'CONFIG_NAMES', None) or [getattr(module, 'CONFIG_NAME', None)])
+    if config_name not in known:
+        raise SystemExit(f'{config_name} is neither an openpi config nor one of the RoboLab configs {known} '
                          f'defined in {module_path}')
     if config_name in registry:
         return registry[config_name]
     settings = dict(repo_id=repo_id) if repo_id else {}
-    return module.register(module.make_config(**settings))   # openpi_robolab.register adds it to openpi's registry
+    # openpi_robolab.register adds it to openpi's registry; M2 and M3 differ from M1 only in training data
+    return module.register(module.make_config(name=config_name, **settings))
 
 
 def load_openpi_policy(config_name, checkpoint):
