@@ -564,9 +564,18 @@ TrainConfig(
    - 推理服务按检查点 `assets/` 里的归一化统计认出训练用的数据集（openpi 从 `assets/<repo_id>` 读统计，用 `lab_2k` 训练的检查点要用 `robolab/lab_2k_train` 注册配置）。
    - 验证集评估：`scripts/eval_openpi_checkpoints.sh`，对一次训练留下的每个检查点：起服务、核对 `/health` 报的检查点、在数据集的一个划分上跑 `run_p5_eval`、停服务；汇总成 `curve.json`。中断后再运行会跳过评完的、续上没评完的。
    - 实测（`lab_a0_train`，显卡冒烟）：40 步、每 20 步存一次、只留最新 → 只剩第 39 步；`--resume` 到 60 步 → 从第 40 步接着训，只剩第 59 步；不给 `--resume` 再跑 → openpi 拒绝。每步 5.06–5.08 s，显存最高 33.6 GB，检查点 9.0 GB。
+   - 训练日志（2026-12-04）：openpi 每 `log_interval` 步打一行损失到标准输出；输出重定向到文件时是块缓冲，试训的损失行要攒满几 KB 才写进日志（每 100 步一行，要十几个小时）。现在每写完一行就落盘，训练中随时能看损失。
 9. **试训方案**（2026-12-03 用户定）：
    - `lab_2k` 上 3 万步、批量 32、种子 42；`keep_period=2,000`：留第 2,000、4,000 …… 28,000 步和最后一步共 15 个，约 143 GB（每个 9.56 GB），挑完步数后删掉多余的（删前问用户）。
    - 验证指标：每个留下的检查点在 `lab_2k` 验证集 120 条上跑仿真评估（成功率、部位命中、碰撞），每个约 19 分钟，共约 5 小时，训练完再跑（显卡排队）；训练损失作参考。
+   - 定下步数后：只把这一个检查点放到测试集上评估（三个测试划分加阻挡对照，和 M0 相同，约 80 分钟），再和 M0 在同一批条目上对比。测试集不参与挑步数。
+     ```
+     scripts/eval_openpi_checkpoints.sh outputs/openpi_checkpoints/pi05_robolab_lora/<实验名> outputs/lab_test \
+         outputs/<实验名>_test test_instance,test_category,test_part,control 3 8000 <步数>
+     scripts/compare_p5_evals.py --output-dir outputs/compare_m0_<实验名>_<步数> \
+         m0=outputs/lab_test_eval_m0 m1=outputs/<实验名>_test/<步数>
+     ```
+     对比报告按划分、按物体类别列成功率和部位命中率（实验室数据的划分名：新个体、整类留出、留出部位），并对每个指标做配对的 McNemar 检验。测试集的结果只报告，不拿来做决定：B、C 期每类加多少，看验证集按类别的结果（每个步数的 `summary.json` 里有 `by_category`），否则最后在测试集上的数字会偏乐观。
    - 动作超界检查（2026-12-04 用户定）：验证评估用 `robolab-action-bounds-v3`，推理服务只检查每块要执行的前 5 步里机械臂是否超界，后几步裁剪并记录。原因：M2 冒烟里 24 条有 3 条因为不会执行的第 5–8 步超界被判失败；微调早期的检查点输出不稳，按整块检查会把验证曲线压低。规则见 [VLA_INTEGRATION.md](VLA_INTEGRATION.md)。
 
 ### 14.3 要训练的模型

@@ -755,7 +755,8 @@ def build_summary(root, *, recheck=None, elapsed_wall_s=None, status=None):
                                                      contacted_parts=row['outcome']['contacted_parts'],
                                                      max_lift_m=row['outcome']['max_lift_m']),
                  error=row['error'], keyframes=row['keyframes'],
-                 reference_identical=None if not row.get('reference') else row['reference']['identical'])
+                 reference_identical=None if not row.get('reference') else row['reference']['identical'],
+                 **({'category': row['case']['category']} if 'category' in row['case'] else {}))   # lab datasets
             for row in rows]
     complete = not missing
     summary = dict(schema=SUMMARY_SCHEMA, status=status or ('finalized' if complete else 'incomplete'),

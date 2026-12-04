@@ -746,6 +746,24 @@ class FormalTrainingRuleTests(unittest.TestCase):
         steps = [dict(step=0, t=0.0), dict(step=100, t=510.0), dict(step=200, t=1020.0)]
         self.assertEqual(self.script.step_seconds(steps), [5.1, 5.1])
 
+    def test_loss_lines_reach_the_log_at_once(self):
+        """stdout redirected to a file is block-buffered; the M1 trial's loss lines stayed in the buffer for hours."""
+        class Stream(io.StringIO):
+            flushes = 0
+
+            def flush(self):
+                self.flushes += 1
+                super().flush()
+
+        stream = Stream()
+        clock = self.script.StepClock(stream)
+        clock.write('Step 100: grad_norm=0.2500, loss=0.0500')     # tqdm.write sends the newline separately
+        self.assertEqual((stream.getvalue(), stream.flushes), ('', 0))
+        clock.write('\n')
+        self.assertRegex(stream.getvalue(), r'^\[\d\d:\d\d:\d\d\] Step 100: grad_norm=0\.2500, loss=0\.0500\n$')
+        self.assertEqual(stream.flushes, 1)
+        self.assertEqual([(step['step'], step['loss']) for step in clock.steps], [(100, .05)])
+
 
 class Pi05AdapterTests(ServerCase):
     def test_registered_with_english_label(self):
