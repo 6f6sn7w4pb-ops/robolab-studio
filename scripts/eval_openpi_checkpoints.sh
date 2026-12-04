@@ -13,9 +13,11 @@
 #     SPLITS    validation (default)    WORKERS 3 (default; inference is serialized on the GPU)    PORT 8000
 #
 # The bridge uses its defaults (seeded noise, deterministic XLA), so evaluating a checkpoint again gives the same
-# actions. A step whose summary.json is finalized is skipped; an unfinished one is resumed (run_p5_eval --resume),
-# so the script can simply be started again after an interruption. To stop early, send SIGTERM to the running
-# run_p5_eval.py (its main process): it finishes its current episodes, then this script stops the bridge and exits.
+# actions. Every request says that 5 actions of its chunk are executed (--execute-steps 5), and the bridge holds
+# only those to its arm range (robolab-action-bounds-v3). A step whose summary.json is finalized is skipped; an
+# unfinished one is resumed (run_p5_eval --resume), so the script can simply be started again after an
+# interruption. To stop early, send SIGTERM to the running run_p5_eval.py (its main process): it finishes its
+# current episodes, then this script stops the bridge and exits.
 # Never stop the bridge first: the episodes still running would be recorded as policy errors.
 set -u
 RUN_DIR=${1:?RUN_DIR}; DATASET=${2:?DATASET}; OUT_ROOT=${3:?OUT_ROOT}

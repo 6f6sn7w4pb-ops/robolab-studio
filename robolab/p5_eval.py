@@ -70,6 +70,7 @@ class EpisodeContext:
     instruction: str
     language: str
     parts: object = PART_TABLE      # part table of the target object; case.part is one of its types
+    execute_steps: int = 0          # actions executed from each chunk before the next query (0 = the whole chunk)
 
 
 class EvalPolicy:
@@ -148,17 +149,23 @@ def policy_image_encoding(spec):
     return spec.get('image_encoding', LEGACY_IMAGE_ENCODING) if spec.get('kind') == 'adapter' else None
 
 
-def bridge_observation(observation, observation_id, image_encoding=DEFAULT_IMAGE_ENCODING):
-    """robolab.observation.v1 for VlaAdapter / HTTP services. Extra keys describe the layout."""
+def bridge_observation(observation, observation_id, image_encoding=DEFAULT_IMAGE_ENCODING, execute_steps=0):
+    """robolab.observation.v1 for VlaAdapter / HTTP services. Extra keys describe the layout.
+
+    execute_steps (when not 0) tells the service how many leading actions of the chunk will be executed; the
+    openpi bridge applies its arm range rule to those only (robolab-action-bounds-v3)."""
     label, encode = IMAGE_ENCODERS[image_encoding]
-    return {'schema': 'robolab.observation.v1', 'observation_id': observation_id,
-            'instruction': observation['instruction'], 'sim_time': observation['time_s'],
-            'images': {name: {'encoding': label, 'width': 224, 'height': 224, 'origin': 'top_left',
-                              'data': encode(observation['images'][name])} for name in CAMERAS},
-            'proprio': [float(x) for x in observation['state']], 'joints': [float(x) for x in observation['joints']],
-            'calibration': observation['calibration'], 'state_layout': observation.get('layout', OBSERVATION_LAYOUT),
-            'image_convention': 'canonical_top_left', 'action_space': observation['action_space'],
-            'episode_tick': observation['tick']}
+    bridged = {'schema': 'robolab.observation.v1', 'observation_id': observation_id,
+               'instruction': observation['instruction'], 'sim_time': observation['time_s'],
+               'images': {name: {'encoding': label, 'width': 224, 'height': 224, 'origin': 'top_left',
+                                 'data': encode(observation['images'][name])} for name in CAMERAS},
+               'proprio': [float(x) for x in observation['state']], 'joints': [float(x) for x in observation['joints']],
+               'calibration': observation['calibration'], 'state_layout': observation.get('layout', OBSERVATION_LAYOUT),
+               'image_convention': 'canonical_top_left', 'action_space': observation['action_space'],
+               'episode_tick': observation['tick']}
+    if execute_steps:
+        bridged['execute_steps'] = int(execute_steps)
+    return bridged
 
 
 class AdapterPolicy(EvalPolicy):
@@ -174,15 +181,21 @@ class AdapterPolicy(EvalPolicy):
         self.status = self.adapter.load()
         self.is_vla = bool(self.status.get('real_model')) and bool(self.status.get('model_loaded'))
         self.sequence = 0
+        self.execute_steps = 0
         self.last_response = {}
 
     def describe(self):
         return dict(super().describe(), adapter=self.name, adapter_status=self.status,
                     action_space=self.adapter.action_space, image_encoding=self.image_encoding)
 
+    def reset(self, context):
+        # every request says how much of its chunk the episode executes (the service checks those steps only)
+        self.execute_steps = context.execute_steps
+
     def act(self, observation):
         self.sequence += 1
-        result = self.adapter.predict(bridge_observation(observation, self.sequence, self.image_encoding))
+        result = self.adapter.predict(bridge_observation(observation, self.sequence, self.image_encoding,
+                                                         self.execute_steps))
         self.last_response = {key: result.get(key) for key in ('is_mock', 'real_inference', 'source')}
         return result['actions']
 
@@ -502,7 +515,7 @@ def run_eval_episode(engine, case, policy, directory, *, language='en', horizon=
         finger_geoms = set().union(*(geoms_below(model, int(model.jnt_bodyid[j])) for j in engine.robot.gids))
     evidence = PartEvidence(case.part, float(engine.data.qpos[qadr_z]), sample_period_s=OSC_PERIOD_S, parts=parts)
     initial_sha = hashlib.sha256(canonical_json(engine.data.qpos.tolist())).hexdigest()
-    policy.reset(EpisodeContext(engine, osc, case, instruction, language, parts))
+    policy.reset(EpisodeContext(engine, osc, case, instruction, language, parts, execute_steps))
     rows, queue, queries, latencies = [], [], 0, []
     error = None
     keyframes = []

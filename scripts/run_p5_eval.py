@@ -153,7 +153,10 @@ def main():
     parser.add_argument('--language', choices=('en', 'zh'), default='en')
     parser.add_argument('--horizon', type=int, default=0,
                         help='ticks per episode (default: the P4 dataset length; 300 for lab datasets)')
-    parser.add_argument('--execute-steps', type=int, default=0, help='actions executed per chunk (0 = whole chunk)')
+    parser.add_argument('--execute-steps', type=int, default=0,
+                        help='actions executed per chunk (0 = whole chunk); adapter policies send it with every '
+                             'request, and the openpi bridge holds only those steps to its arm range '
+                             '(robolab-action-bounds-v3)')
     parser.add_argument('--keyframe-every', type=int, default=20)
     parser.add_argument('--reference', action='store_true',
                         help='compare actions, qpos, images and state tick by tick with the recorded dataset episode')

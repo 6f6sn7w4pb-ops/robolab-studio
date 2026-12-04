@@ -161,8 +161,8 @@ class OpenpiAdapter(VlaAdapter):
         # How the service draws flow-matching noise (seeded per observation, or the policy's own sequence);
         # recorded with every evaluated episode through AdapterPolicy.describe().
         self.service_noise=health.get('noise')
-        # How the service bounds actions to [-1, 1] (robolab-action-bounds-v2: arm tolerance 0.05, gripper clipped);
-        # services from before 2026-11-30 do not report it.
+        # How the service bounds actions to [-1, 1] (robolab-action-bounds-v3 since 2026-12-04: arm tolerance 0.05 in
+        # the steps the request executes, gripper clipped); services from before 2026-11-30 do not report it.
         self.service_action_bounds=health.get('action_bounds')
         # Whether the service's GPU computation is reproducible across restarts (XLA deterministic ops, default
         # since 2026-11-30); services from before then do not report it.

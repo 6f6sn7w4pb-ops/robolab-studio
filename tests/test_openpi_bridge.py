@@ -127,8 +127,9 @@ class BridgeProtocolTests(ServerCase):
                          dict(service='robolab-vla', protocol=1, action_space='libero_osc_7d', family='openpi',
                               model_loaded=True, config='pi05_libero', checkpoint='/fixture/pi05_libero'))
         self.assertTrue(health['test_backend'])
-        self.assertEqual(health['action_bounds'], dict(scheme='robolab-action-bounds-v2', arm_tolerance=.05,
-                                                       gripper='clip', gripper_warn_excess=.5))
+        self.assertEqual(health['action_bounds'], dict(scheme='robolab-action-bounds-v3', arm_tolerance=.05,
+                                                       arm_checked='executed_steps', gripper='clip',
+                                                       gripper_warn_excess=.5))
         self.assertEqual(HttpPolicy(endpoint).connect()['family'], 'openpi')
 
     def test_predict_round_trip_flips_images_and_passes_state_and_prompt(self):
@@ -245,6 +246,7 @@ class BridgeProtocolTests(ServerCase):
         response = post(endpoint, make_observation())
         self.assertEqual(response['error_kind'], 'action_out_of_range')
         self.assertNotIn('actions', response)
+        self.assertEqual((response['execute_steps'], response['checked_steps']), (None, 10))   # whole chunk, as in v2
         self.assertAlmostEqual(response['max_excess'], .1, places=9)
         self.assertAlmostEqual(response['arm_max_excess'], .1, places=9)
         self.assertAlmostEqual(response['gripper_max_excess'], .03, places=9)
@@ -318,6 +320,96 @@ class BridgeProtocolTests(ServerCase):
         process = subprocess.run([sys.executable, '-c', code, str(SCRIPT)], capture_output=True, text=True,
                                  timeout=30, cwd=ROOT)
         self.assertEqual(process.returncode, 0, process.stderr)
+
+
+class ExecutedStepsTests(ServerCase):
+    """robolab-action-bounds-v3: the arm rule covers the steps the evaluation executes, not the whole chunk.
+
+    The M2 smoke run of 2026-12-03 lost 3 of 24 episodes to arm values 0.15-0.19 outside [-1, 1] in chunk steps 5-8,
+    while the evaluation (--execute-steps 5) executes steps 0-4 of each chunk only."""
+
+    @staticmethod
+    def tail_excess_chunk():
+        actions = np.zeros((10, 7))
+        actions[6, 2], actions[8, 0] = 1.15, -1.19      # steps an evaluation executing 5 never reaches
+        return actions
+
+    def test_bound_actions_holds_only_the_executed_steps_to_the_arm_tolerance(self):
+        actions = self.tail_excess_chunk()
+        clipped, report = bridge.bound_actions(actions, execute_steps=5)
+        self.assertEqual((clipped[6][2], clipped[8][0]), (1., -1.))
+        self.assertEqual((report['checked_steps'], report['checked_arm_max_excess'], report['clipped_values'],
+                          report['gripper_clipped_values']), (5, 0., 2, 0))
+        self.assertAlmostEqual(report['arm_max_excess'], .19)        # the whole chunk's, as before
+        self.assertAlmostEqual(report['max_excess'], .19)
+        # Executed steps keep the v2 rule; without execute_steps (or with more than the chunk) all steps are checked.
+        for execute_steps, checked, message in (
+                (None, 10, r'by 0\.1900 at step 8, dim 0 .* in all 10 steps \('),
+                (12, 10, r'by 0\.1900 at step 8, dim 0 .* in all 10 steps \('),
+                (7, 7, r'by 0\.1500 at step 6, dim 2 .* in the first 7 of 10 steps \(executed\)')):
+            with self.subTest(execute_steps=execute_steps), \
+                    self.assertRaisesRegex(bridge.ActionRangeError, message) as caught:
+                bridge.bound_actions(actions, execute_steps=execute_steps)
+            self.assertEqual(caught.exception.report['checked_steps'], checked)
+        self.assertEqual(bridge.bound_actions(actions, execute_steps=6)[1]['checked_steps'], 6)
+        # Below the tolerance in an executed step is clipped and reported, as in v2.
+        actions[4, 1] = -1.0499
+        clipped, report = bridge.bound_actions(actions, execute_steps=5)
+        self.assertEqual(clipped[4][1], -1.)
+        self.assertAlmostEqual(report['checked_arm_max_excess'], .0499)
+        with self.assertRaises(ValueError):
+            bridge.bound_actions(actions, execute_steps=0)
+
+    def test_the_evaluation_tells_the_service_how_many_steps_it_executes(self):
+        from robolab.p5_eval import EpisodeContext
+
+        log = io.StringIO()
+        service, endpoint = self.serve(FakePolicy(self.tail_excess_chunk()), test_backend=False, request_log=log)
+        evaluation_policy = make_policy(policy_spec('adapter:pi05', endpoint, 5.))
+        self.addCleanup(evaluation_policy.close)
+        evaluation_policy.reset(EpisodeContext(None, None, None, 'instruction', 'en', execute_steps=5))
+        chunk = evaluation_policy.act(textured_observation())
+        self.assertEqual(len(chunk), 10)
+        self.assertTrue(np.all(np.abs(chunk) <= 1.))     # the evaluation's strict range check passes
+        # An episode that executes whole chunks (execute_steps 0) sends nothing, and the chunk is refused as in v2.
+        evaluation_policy.reset(EpisodeContext(None, None, None, 'instruction', 'en'))
+        with self.assertRaisesRegex(ValueError, r'arm action outside \[-1, 1\] by 0\.1900 at step 8'):
+            evaluation_policy.act(textured_observation())
+        lines = [json.loads(line) for line in log.getvalue().splitlines()]
+        self.assertEqual([(line['execute_steps'], line['checked_steps'], line['error_kind']) for line in lines],
+                         [(5, 5, None), (None, 10, 'action_out_of_range')])
+        stats = service.stats()
+        self.assertEqual((stats['predictions'], stats['errors'], stats['unexecuted_arm_over_tolerance_responses']),
+                         (1, 1, 1))
+
+    def test_execute_steps_must_be_a_chunk_length(self):
+        policy = FakePolicy()
+        _, endpoint = self.serve(policy)
+        for value in (0, -1, 33, True, 2.5, '5'):
+            with self.subTest(value=value):
+                response = post(endpoint, dict(make_observation(), execute_steps=value))
+                self.assertEqual(response['error_kind'], 'invalid_observation')
+                self.assertIn('execute_steps', response['error'])
+        self.assertEqual(policy.inputs, [])
+        response = post(endpoint, dict(make_observation(), execute_steps=32))
+        self.assertEqual((response['execute_steps'], response['checked_steps']), (32, 10))
+
+    def test_bridge_observation_says_execute_steps_only_when_set(self):
+        self.assertNotIn('execute_steps', make_observation())
+        self.assertNotIn('execute_steps', bridge_observation(raw_observation(), 1, 'png', 0))
+        told = bridge_observation(raw_observation(), 1, 'png', 5)
+        self.assertEqual(told['execute_steps'], 5)
+        validate_observation(told)
+
+    def test_noise_does_not_depend_on_execute_steps(self):
+        # so a request that v2 answered gets the same actions under v3
+        policy = FakePolicy()
+        service = bridge.OpenpiBridge(policy, config_name='pi05_libero', checkpoint='/fixture', test_backend=True,
+                                      noise='seeded', noise_shape=(10, 32))
+        plain = service.predict(make_observation(1))
+        told = service.predict(bridge_observation(raw_observation(), 1, 'png', 5))
+        self.assertEqual(plain['noise_key'], told['noise_key'])
+        np.testing.assert_array_equal(policy.noises[0], policy.noises[1])
 
 
 class DeterministicComputeTests(unittest.TestCase):
