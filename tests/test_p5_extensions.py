@@ -176,6 +176,53 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(parse_run_argument('teacher=outputs/x'), ('teacher', 'outputs/x'))
         self.assertEqual(parse_run_argument('outputs/x'), (None, 'outputs/x'))
 
+    def lab_run(self, name, successes, *, categories_in_rows=True):
+        """A lab evaluation: three test splits, an object category per episode (DATA_GENERATOR_DESIGN 6.2)."""
+        cases = [('mug', 'test_instance'), ('mug', 'test_instance'), ('bottle', 'test_instance'),
+                 ('dumbbell', 'test_category'), ('mug', 'test_part'), ('tumbler', 'test_part')]
+        value = summary([(success, success) for success in successes], ids=[f'{name}_{i}' for i in range(len(cases))])
+        value['results'] = dict(by_category={})                    # what marks a lab summary
+        directory = self.root/name
+        for row, (category, split), index in zip(value['runs'], cases, range(len(cases))):
+            row.update(case_id=f'case_{index}', split=split, path=f'episodes/case_{index}')
+            if categories_in_rows:
+                row['category'] = category
+            else:                                                  # summaries written before 2026-12-04 (M0)
+                episode = directory/'episodes'/f'case_{index}'
+                episode.mkdir(parents=True)
+                (episode/'result.json').write_text(json.dumps(dict(case=dict(category=category))))
+        directory.mkdir(exist_ok=True)
+        (directory/'summary.json').write_text(json.dumps(value))
+        return load_run(directory, name)
+
+    def test_lab_runs_are_compared_by_object_category(self):
+        runs = [self.lab_run('m0', [False]*6, categories_in_rows=False), self.lab_run('m1', [True, False, True, False,
+                                                                                             True, True])]
+        self.assertEqual([row['category'] for row in runs[0]['summary']['runs']],
+                         ['mug', 'mug', 'bottle', 'dumbbell', 'mug', 'tumbler'])   # read from each result.json
+        result = compare(runs)
+        shared = result['runs'][1]['shared']
+        self.assertEqual({name: group['success']['count'] for name, group in shared['by_split_category'].items()},
+                         {'test_instance/bottle': 1, 'test_instance/mug': 1, 'test_category/dumbbell': 0,
+                          'test_part/mug': 1, 'test_part/tumbler': 1})
+        self.assertEqual(shared['by_category']['mug']['episodes'], 3)
+        text = markdown(result)
+        for title in ('## 新个体（训练类别）', '## 整类留出', '## 留出部位', '## 新个体（训练类别） · 按类别'):
+            self.assertIn(title, text)
+        self.assertNotIn('已见形状族', text)
+        self.assertIn('| mug | 2 | 0/2 (0%) | 1/2 (50%) | 0/2 (0%) | 1/2 (50%) |', text)
+        rows = episodes_csv(result, runs).splitlines()
+        self.assertTrue(rows[0].startswith('case_id,split,category,family,part,phrasing,m0:success'))
+        self.assertTrue(rows[1].startswith('case_0,test_instance,mug,box_step,thick,seen,0,0,0,0,1,1,1,0'))
+
+    @unittest.skipUnless(HAS_MATPLOTLIB, 'figures need matplotlib (backend venv)')
+    def test_lab_report_has_a_category_figure(self):
+        from robolab.p5_compare import write_comparison
+        runs = [self.lab_run('a', [True]*6), self.lab_run('b', [False]*6)]
+        result = write_comparison(runs, self.root/'out')
+        self.assertEqual(result['figures'], ['figures/rates_overall.png', 'figures/success_by_split.png',
+                                             'figures/success_by_category.png'])
+
     @unittest.skipUnless(HAS_MATPLOTLIB, 'figures need matplotlib (backend venv)')
     def test_written_report_has_figures(self):
         from robolab.p5_compare import write_comparison

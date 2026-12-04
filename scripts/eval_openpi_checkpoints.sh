@@ -5,12 +5,17 @@
 # write OUT_ROOT/curve.json (step, success, part hit, collision with Wilson intervals).
 #
 # Usage (openpi's location in OPENPI_ROOT; the simulation backend comes from scripts/runtime.sh):
-#   scripts/eval_openpi_checkpoints.sh RUN_DIR DATASET OUT_ROOT [SPLITS] [WORKERS] [PORT]
+#   scripts/eval_openpi_checkpoints.sh RUN_DIR DATASET OUT_ROOT [SPLITS] [WORKERS] [PORT] [STEPS]
 #     RUN_DIR   outputs/openpi_checkpoints/<config>/<exp>   (step directories such as 2000 ... 29999; the parent
 #               directory names the training config: pi05_robolab_lora, pi05_robolab_lora_m2 or _m3)
 #     DATASET   outputs/lab_2k                                        (collected by scripts/build_lab_dataset.py)
 #     OUT_ROOT  outputs/<exp>_validation                              (one evaluation per step: OUT_ROOT/<step>)
 #     SPLITS    validation (default)    WORKERS 3 (default; inference is serialized on the GPU)    PORT 8000
+#     STEPS     comma-separated step numbers to evaluate (default: every step directory of the run)
+#
+# The step picked from the validation curve, on the test set (the three test splits and the blocked controls, as M0):
+#   scripts/eval_openpi_checkpoints.sh outputs/openpi_checkpoints/pi05_robolab_lora/<exp> outputs/lab_test \
+#       outputs/<exp>_test test_instance,test_category,test_part,control 3 8000 <step>
 #
 # The bridge uses its defaults (seeded noise, deterministic XLA), so evaluating a checkpoint again gives the same
 # actions. Every request says that 5 actions of its chunk are executed (--execute-steps 5), and the bridge holds
@@ -21,7 +26,7 @@
 # Never stop the bridge first: the episodes still running would be recorded as policy errors.
 set -u
 RUN_DIR=${1:?RUN_DIR}; DATASET=${2:?DATASET}; OUT_ROOT=${3:?OUT_ROOT}
-SPLITS=${4:-validation}; WORKERS=${5:-3}; PORT=${6:-8000}
+SPLITS=${4:-validation}; WORKERS=${5:-3}; PORT=${6:-8000}; ONLY=${7:-}
 # absolute paths, taken relative to the caller's directory: the bridge runs from OPENPI_ROOT and the evaluation from
 # the repository root, so a relative path would point somewhere else in each of them
 RUN_DIR=$(realpath -e "$RUN_DIR") || exit 1
@@ -51,6 +56,15 @@ if curl -sf "http://127.0.0.1:$PORT/health" > /dev/null 2>&1; then
 fi
 STEPS=$(find "$RUN_DIR" -mindepth 1 -maxdepth 1 -type d -regex '.*/[0-9]+' -printf '%f\n' | sort -n)
 [ -n "$STEPS" ] || { echo "no step directories under $RUN_DIR" >&2; exit 1; }
+if [ -n "$ONLY" ]; then
+  WANTED=$(printf '%s\n' ${ONLY//,/ } | sort -n -u)
+  for STEP in $WANTED; do
+    case $STEP in *[!0-9]*) echo "STEPS must be step numbers separated by commas, got $ONLY" >&2; exit 1;; esac
+    printf '%s\n' $STEPS | grep -qx "$STEP" \
+      || { echo "step $STEP is not a step directory of $RUN_DIR (it has $(echo $STEPS))" >&2; exit 1; }
+  done
+  STEPS=$WANTED
+fi
 echo "run $RUN_DIR config $CONFIG steps $(echo $STEPS) dataset $DATASET splits $SPLITS workers $WORKERS"
 for STEP in $STEPS; do
   CKPT=$(cd "$RUN_DIR/$STEP" && pwd -P); OUT=$OUT_ROOT/$STEP   # physical path: /health reports it resolved

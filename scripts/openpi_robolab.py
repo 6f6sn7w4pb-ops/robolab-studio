@@ -217,12 +217,16 @@ class Sampler(threading.Thread):
 
 
 class StepClock:
-    """Wraps sys.stdout: timestamps every line and records the "Step N: k=v, ..." lines of train.py."""
+    """Wraps sys.stdout: timestamps every line and records the "Step N: k=v, ..." lines of train.py.
+
+    Every complete line is flushed at once: redirected to a log file, stdout is block-buffered, and train.py's loss
+    lines (one per log_interval steps) would otherwise reach the file hours later, or only when training ends."""
     def __init__(self, stream):
         self.stream, self.partial, self.steps = stream, '', []
 
     def write(self, text):
         self.partial += text
+        complete = '\n' in self.partial
         while '\n' in self.partial:
             line, self.partial = self.partial.split('\n', 1)
             now = time.perf_counter()
@@ -237,6 +241,8 @@ class StepClock:
                         pass
                 self.steps.append(dict(t=now, step=int(head.split()[1]), **values))
             self.stream.write(f'[{time.strftime("%H:%M:%S")}] {line}\n')
+        if complete:
+            self.stream.flush()
         return len(text)
 
     def flush(self):

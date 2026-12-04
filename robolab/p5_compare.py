@@ -15,7 +15,7 @@ import json
 import math
 from pathlib import Path
 
-from .p5_eval import SUMMARY_SCHEMA, group_stats, policy_image_encoding
+from .p5_eval import RESULT_FILE, SUMMARY_SCHEMA, group_stats, policy_image_encoding
 
 COMPARISON_SCHEMA = 'robolab.p5_comparison.v1'
 METRICS = ('success', 'part_hit', 'lifted', 'collision')
@@ -23,6 +23,9 @@ PAIRED = ('success', 'part_hit', 'collision')
 LABELS_ZH = dict(success='成功率', part_hit='部位命中率', lifted='抬起率', collision='碰撞率',
                  wrong_part_contacted='错部位接触率', part_accuracy_given_contact='接触时部位正确率')
 SPLITS_ZH = dict(test_instance='已见形状族新实例', test_unseen='未见形状族')
+# lab datasets (DATA_GENERATOR_DESIGN 6.2): the same split name test_instance means new instances of training categories
+LAB_SPLITS_ZH = dict(test_instance='新个体（训练类别）', test_category='整类留出', test_part='留出部位')
+LAB_SPLITS_EN = dict(test_instance='new instance', test_category='held-out category', test_part='held-out part')
 PHRASING_ZH = dict(seen='已见说法', held_out='未见说法')
 # Reference categorical order (validated light-mode palette); identity follows the run's position.
 SERIES = ('#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#6250d6', '#e34948')
@@ -35,7 +38,17 @@ def load_run(path, label=None):
     summary = json.loads(summary_path.read_bytes())
     if summary.get('schema') != SUMMARY_SCHEMA:
         raise ValueError(f'{summary_path}: not a P5 evaluation summary')
+    if 'by_category' in (summary.get('results') or {}):
+        fill_categories(summary, summary_path.parent)
     return dict(label=label or summary_path.parent.name, path=str(summary_path.parent.resolve()), summary=summary)
+
+
+def fill_categories(summary, root):
+    """Lab summaries list each episode's object category since 2026-12-04; older ones (M0) have it only in the
+    episode's result.json."""
+    for item in summary['runs']:
+        if 'category' not in item:
+            item['category'] = json.loads((Path(root)/item['path']/RESULT_FILE).read_bytes())['case']['category']
 
 
 def parse_run_argument(text):
@@ -67,7 +80,16 @@ def _groups(rows):
                        ('family', lambda row: row['family']), ('part', lambda row: row['part'])):
         names = sorted({field(row) for row in rows})
         groups['by_'+key] = {name: stats([row for row in rows if field(row) == name]) for name in names}
+    if rows and all('category' in row for row in rows):          # lab datasets: per object category
+        for key, field in (('category', lambda row: row['category']),
+                           ('split_category', lambda row: row['split']+'/'+row['category'])):
+            names = sorted({field(row) for row in rows})
+            groups['by_'+key] = {name: stats([row for row in rows if field(row) == name]) for name in names}
     return groups
+
+
+def is_lab(result):
+    return all('by_category' in run['shared'] for run in result['runs'])
 
 
 def paired(first_rows, second_rows, metric):
@@ -153,6 +175,26 @@ def pct(stat, of=None):
     return f"{stat['count']}/{total} · {100*stat['rate']:.1f}% [{100*low:.1f}–{100*high:.1f}]"
 
 
+def short(stat, total):
+    return '—' if not stat or stat.get('rate') is None else f"{stat['count']}/{total} ({100*stat['rate']:.0f}%)"
+
+
+def category_table(result, split, title):
+    """One row per object category of a split: episodes, then success and part hit of every run."""
+    runs = result['runs']
+    keys = sorted({name for run in runs for name in run['shared']['by_split_category'] if name.split('/')[0] == split})
+    lines = [f'## {title} · 按类别', '',
+             '| 类别 | 条数 | ' + ' | '.join(f"{run['label']} {LABELS_ZH[metric]}" for metric in ('success', 'part_hit')
+                                           for run in runs) + ' |',
+             '| --- | --- |' + ' --- |'*(2*len(runs))]
+    for key in keys:
+        groups = [run['shared']['by_split_category'].get(key) for run in runs]
+        total = next(group['episodes'] for group in groups if group)
+        lines.append(f"| {key.split('/', 1)[1]} | {total} | " + ' | '.join(
+            short(group and group[metric], total) for metric in ('success', 'part_hit') for group in groups) + ' |')
+    return lines+['']
+
+
 def markdown(result):
     lines = ['# P5 评估对比', '',
              f"共享条目：{result['shared_episodes']} 条（所有运行都评估过的非对照条目）。下表比例都在这同一批条目上重算，"
@@ -182,13 +224,17 @@ def markdown(result):
         return out + ['']
 
     lines += table('全部共享条目', lambda shared: shared['overall'])
+    lab = is_lab(result)
+    names = LAB_SPLITS_ZH if lab else SPLITS_ZH
     splits = sorted({name for run in result['runs'] for name in run['shared']['by_split']})
     for split in splits:
-        lines += table(SPLITS_ZH.get(split, split), lambda shared, split=split: shared['by_split'].get(split))
+        lines += table(names.get(split, split), lambda shared, split=split: shared['by_split'].get(split))
         for phrasing in ('seen', 'held_out'):
             key = f'{split}/{phrasing}'
-            lines += table(f"{SPLITS_ZH.get(split, split)} · {PHRASING_ZH[phrasing]}",
+            lines += table(f"{names.get(split, split)} · {PHRASING_ZH[phrasing]}",
                            lambda shared, key=key: shared['by_split_phrasing'].get(key))
+        if lab:
+            lines += category_table(result, split, names.get(split, split))
     lines += ['## 成对比较（McNemar 精确检验）', '',
               '同一条目上两次运行的结果配对：“仅 A”是该指标在 A 上成立、在 B 上不成立的条数。差值 = (仅 A − 仅 B) / 条数。'
               'p 值为双侧；多组比较时请自行做多重比较校正。', '',
@@ -213,11 +259,13 @@ def episodes_csv(result, runs):
     first = rows[runs[0]['label']]
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator='\n')
-    writer.writerow(['case_id', 'split', 'family', 'part', 'phrasing']
+    lab = is_lab(result)
+    writer.writerow(['case_id', 'split', *(['category'] if lab else []), 'family', 'part', 'phrasing']
                     + [f'{run["label"]}:{metric}' for run in runs for metric in METRICS])
     for case_id in result['shared_case_ids']:
         meta = first[case_id]
-        writer.writerow([case_id, meta['split'], meta['family'], meta['part'], meta['phrasing']]
+        writer.writerow([case_id, meta['split'], *([meta['category']] if lab else []), meta['family'], meta['part'],
+                         meta['phrasing']]
                         + [int(bool(rows[run['label']][case_id]['metrics'][metric])) for run in runs for metric in METRICS])
     return buffer.getvalue()
 
@@ -272,11 +320,21 @@ def figures(result, directory):
             f"Headline rates on {result['shared_episodes']} shared episodes", 'rates_overall.png')
     splits = sorted({name for run in runs for name in run['shared']['by_split_phrasing']},
                     key=lambda name: (name.split('/')[0], name.split('/')[1] != 'seen'))
-    split_names = dict(test_instance='seen family', test_unseen='unseen family')
+    lab = is_lab(result)
+    split_names = LAB_SPLITS_EN if lab else dict(test_instance='seen family', test_unseen='unseen family')
     categories = [(name, f"{split_names.get(name.split('/')[0], name.split('/')[0])}\n{name.split('/')[1].replace('_', '-')} prompt")
                   for name in splits]
     grouped(categories, lambda run, name: (run['shared']['by_split_phrasing'].get(name) or {}).get('success'),
             'Success rate by split and prompt phrasing', 'success_by_split.png')
+    if lab:
+        keys = sorted({name for run in runs for name in run['shared']['by_split_category']},
+                      key=lambda name: (list(LAB_SPLITS_EN).index(name.split('/')[0])
+                                        if name.split('/')[0] in LAB_SPLITS_EN else len(LAB_SPLITS_EN), name))
+        # three short lines (category, then the split name broken in two), so neighbouring labels do not overlap
+        labels = [(name, name.split('/', 1)[1].replace('_', ' ')+'\n'
+                   + split_names.get(name.split('/')[0], name.split('/')[0]).replace(' ', '\n', 1)) for name in keys]
+        grouped(labels, lambda run, name: (run['shared']['by_split_category'].get(name) or {}).get('success'),
+                'Success rate by object category', 'success_by_category.png')
     return written
 
 
