@@ -27,6 +27,11 @@ Phase A5 adds the plans of the ten categories (design 3.4), LAB_PLANS:
 - Reserves follow the share of scenes the teacher completed in the phase A acceptance runs (SCENE_YIELD): enough
   that a group falls short with probability below 1 - RESERVE_CONFIDENCE. Reserves are recorded only when needed.
 - The legacy plans ('a0', 'smoke') are the stepped bar alone and stay byte for byte as they were.
+
+Phase C (docs/DATA_GENERATOR_DESIGN_BC.md 4) adds the odd shapes: 'lab_c' (their training and validation episodes;
+with lab_2k, kept as it is, the 5,000-episode set) and 'lab_test_c' (their new-instance and held-out-category tests).
+A block cluster is asked only for parts it has (offered_parts). Their part words and scene yields live in tables of
+their own, recorded only by plans that use them, so the plans already collected keep their digests.
 """
 from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
@@ -150,6 +155,9 @@ PLAN_COUNTS = {
 # split evenly into a seen and a held-out phrasing group. Design 6.1: 2,000 training episodes, about the same
 # number per category (a scene asks two parts, the tumbler and the frying pan one), and 120 validation episodes.
 # Design 6.2: test_instance 120, test_category 240 (80 per category) and test_part 120 (rim of mugs and tumblers).
+# Phase C training categories (the T-shaped block is the held-out one), in plan order.
+C_TRAINING = ('l_block', 'knobbed_block', 'peg_board', 'stepped_tower', 'round_end_bar', 'step_block', 'post_board',
+              'block_cluster')
 LAB_PLANS = {
     'lab_test': {
         'stepped_bar': {'test_instance': 2},
@@ -184,13 +192,26 @@ LAB_PLANS = {
         'saucepan': {'test_category': 2},
         'dumbbell': {'test_category': 2},
     },
+    # Phase C (DATA_GENERATOR_DESIGN_BC.md 4). lab_c holds the odd shapes' training and validation episodes; with
+    # lab_2k, kept as it is, it makes the 5,000-episode set, joined at the LeRobot stage. A scene asks two parts:
+    # 188 scenes give each of the eight training categories 376 episodes (3,008 in all), 9 scenes 18 validation
+    # episodes (144). lab_test_c: 16 new-instance episodes per training category (128: equal for every category,
+    # which 120 in pairs is not) and 120 of the held-out T-shaped block (60 scenes, both parts).
+    'lab_c': {name: {'train': 188, 'validation': 9} for name in C_TRAINING},
+    'lab_test_c': {**{name: {'test_instance': 8} for name in C_TRAINING}, 't_block': {'test_category': 60}},
+    'smoke_lab_c': {**{name: {'train': 1} for name in C_TRAINING},       # every phase C category in a few minutes
+                    'l_block': {'train': 1, 'validation': 1, 'test_instance': 2}, 't_block': {'test_category': 2}},
 }
-TEST_PLAN = {'lab_2k': 'lab_test'}     # development plan -> the test plan it must not share instances with
+# development plan -> the test plan it must not share instances with
+TEST_PLAN = {'lab_2k': 'lab_test', 'lab_c': 'lab_test_c'}
 # Share of scenes whose every case the teacher completed in the phase A acceptance runs (200 scenes per part,
 # the product over a scene's parts; the stepped bar from the a0 collection), lowered by about five points.
 SCENE_YIELD = {'stepped_bar': .85, 'mug': .75, 'tumbler': .90, 'bottle': .90, 'hammer': .85, 'frying_pan': .90,
                'flashlight': .70, 'spray_can': .90, 'saucepan': .90, 'dumbbell': .85}
 RIM_YIELD = .90                         # mug rim 99.5%, tumbler rim 100%
+# Phase C: provisional, until the acceptance runs (DATA_GENERATOR_DESIGN_BC.md 2.5) measure them; kept apart from
+# SCENE_YIELD so that the plans already collected record it as it was (plan_scene_yield).
+SCENE_YIELD_C = {name: .80 for name in C_TRAINING+('t_block',)}
 RESERVE_CONFIDENCE = .999
 PART_CENTRED_M = .01                    # a part centred this close to the footprint's middle takes the object's heading
 BALANCE_MIN_EPISODES = 40               # direction balance is checked for groups at least this large
@@ -302,10 +323,10 @@ def scene_cases(seed, category, scene, parts, phrasing, role):
     return cases
 
 
-def _paired_parts(category, split, index):
+def _paired_parts(category, split, index, askable=None):
     if split == 'test_part':
         return category.held_out_parts[:1]
-    askable = category.askable
+    askable = category.askable if askable is None else askable
     if len(askable) <= 2:
         return askable
     first = index % len(askable)
@@ -336,7 +357,27 @@ def reserve_count(planned, scene_yield, confidence=RESERVE_CONFIDENCE):
 
 
 def scene_yield(category, split):
-    return RIM_YIELD if split == 'test_part' else SCENE_YIELD[category.name]
+    if split == 'test_part':
+        return RIM_YIELD
+    return SCENE_YIELD[category.name] if category.name in SCENE_YIELD else SCENE_YIELD_C[category.name]
+
+
+def plan_scene_yield(categories):
+    """The scene yields a plan records: SCENE_YIELD, and SCENE_YIELD_C as well if it uses a phase C category."""
+    return {**SCENE_YIELD, **SCENE_YIELD_C} if set(categories) & PHASE_C_CATEGORIES else SCENE_YIELD
+
+
+def offered_parts(category, scene):
+    """The category's askable part types that the scene's object has: a block cluster has some of its kinds;
+    every other object has them all."""
+    target = getattr(scene, 'target', None)
+    if target is None:                                  # the stepped bar's scenes
+        return category.askable
+    have = {part.part_type for part in target.part_table().parts if part.graspable}
+    parts = tuple(part for part in category.askable if part in have)
+    if not parts:
+        raise ValueError(f'{scene.scene_id}: the object has none of the askable parts of {category.name}')
+    return parts
 
 
 def group_prefixes(category, split, phrasing):
@@ -367,7 +408,8 @@ def lab_plan_cases(name, seed=LAB_SCENE_SEED, settings=SamplingSettings()):
                         else:
                             scene = sample_object_scene(key, category.name, split, seed=seed, settings=settings,
                                                         held_out_phrasing=held_out)
-                        cases += scene_cases(seed, category, scene, _paired_parts(category, split, index), phrasing,
+                        parts = _paired_parts(category, split, index, offered_parts(category, scene))
+                        cases += scene_cases(seed, category, scene, parts, phrasing,
                                              'planned' if index < planned else 'reserve')
     tests = any(split in TEST_SPLITS for splits in LAB_PLANS[name].values() for split in splits)
     return cases, blocked_controls(seed, settings) if tests else []
@@ -422,6 +464,17 @@ def blocked_controls(seed=LAB_SCENE_SEED, settings=SamplingSettings()):
         case = scene_cases(seed, category, scene, (part,), 'seen', 'planned')[0]
         controls.append(replace(case, expected='blocked_failure'))
     return controls
+
+
+def unbalanced(counts):
+    """A part's training directions (episodes per quarter) are unbalanced when the emptiest quarter holds under
+    10 % of them and fewer than chance explains: three standard deviations below a quarter. A small group, such as
+    one kind of a block cluster's pieces (about 55 episodes), scatters more than the phase A parts (140 and more),
+    for which the 10 % rule alone decides as before."""
+    total = sum(counts)
+    if total < BALANCE_MIN_EPISODES:
+        return False
+    return min(counts) < .1*total and min(counts) < total/4-3*math.sqrt(total*3/16)
 
 
 def audit_plan(cases, controls=()):
@@ -504,7 +557,7 @@ def audit_plan(cases, controls=()):
 
     by_split = {split: tally([case for case in cases if case.split == split]) for split in SPLITS}
     for key, counts in by_split['train']['direction_sectors'].items():
-        if sum(counts) >= BALANCE_MIN_EPISODES and min(counts) < .1*sum(counts):
+        if unbalanced(counts):
             raise ValueError(f'Training directions are unbalanced for {key}: {counts}')
     used = {case.category for case in list(cases)+list(controls)}
     return dict(by_split=by_split, scenes=len(scenes), controls=len(controls),
@@ -529,7 +582,7 @@ def plan_document(name='a0', seed=LAB_SCENE_SEED, settings=SamplingSettings()):
     if name in LAB_PLANS:
         if name in TEST_PLAN:
             audit_separation(cases, plan_cases(TEST_PLAN[name], seed, settings)[0])
-        counts = dict(counts=LAB_PLANS[name], scene_yield=SCENE_YIELD, rim_yield=RIM_YIELD,
+        counts = dict(counts=LAB_PLANS[name], scene_yield=plan_scene_yield(LAB_PLANS[name]), rim_yield=RIM_YIELD,
                       reserve_confidence=RESERVE_CONFIDENCE, reserve_min=RESERVE_MIN,
                       separate_from=TEST_PLAN.get(name), template_avoids=TEMPLATE_AVOIDS)
     else:

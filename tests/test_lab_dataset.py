@@ -288,5 +288,59 @@ class PhaseCVocabularyTests(unittest.TestCase):
         self.assertIs(plan_part_names(['mug', 'l_block']), ALL_PART_NAMES)
 
 
+
+class PhaseCPlanTests(unittest.TestCase):
+    """DATA_GENERATOR_DESIGN_BC.md 4: lab_c (the odd shapes' training and validation) and lab_test_c."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dev_document, cls.dev_cases, _ = plan_document('lab_c')          # audited against lab_test_c as well
+        cls.test_document, cls.test_cases, _ = plan_document('lab_test_c')
+
+    @staticmethod
+    def planned(cases):
+        return [case for case in cases if case.role == 'planned']
+
+    def test_counts_per_category_and_split(self):
+        from robolab.lab_dataset import C_TRAINING
+
+        dev = self.planned(self.dev_cases)
+        for split, per in (('train', 376), ('validation', 18)):
+            self.assertEqual(Counter(case.category for case in dev if case.split == split), {name: per for name in C_TRAINING})
+        self.assertTrue(all(case.phrasing == 'seen' for case in dev))
+        test = self.planned(self.test_cases)
+        self.assertEqual(Counter(case.category for case in test if case.split == 'test_instance'),
+                         {name: 16 for name in C_TRAINING})
+        self.assertEqual(Counter(case.category for case in test if case.split == 'test_category'), {'t_block': 120})
+        for split in ('test_instance', 'test_category'):
+            phrasing = Counter(case.phrasing for case in test if case.split == split)
+            self.assertEqual(phrasing['seen'], phrasing['held_out'])
+        for scene_id, group in by_scene(dev+test).items():
+            self.assertEqual(len(group), 2, scene_id)                  # every scene asks two parts
+
+    def test_a_cluster_is_asked_only_for_the_parts_it_has(self):
+        clusters = [case for case in self.dev_cases+self.test_cases if case.category == 'block_cluster']
+        self.assertTrue(clusters)
+        for case in clusters:
+            have = {part.part_type for part in case.scene.target.part_table().parts if part.graspable}
+            self.assertIn(case.part, have, case.case_id)
+        self.assertEqual({case.part for case in clusters}, set(CATEGORIES['block_cluster'].askable))
+
+    def test_phase_c_plans_record_their_words_and_yields(self):
+        from robolab.lab_dataset import ALL_PART_NAMES, SCENE_YIELD, SCENE_YIELD_C
+
+        self.assertEqual(set(self.dev_document['part_names']), set(ALL_PART_NAMES))
+        self.assertEqual(self.dev_document['scene_yield'], {**SCENE_YIELD, **SCENE_YIELD_C})
+        self.assertEqual(self.dev_document['separate_from'], 'lab_test_c')
+
+    def test_direction_balance_allows_chance_in_small_groups(self):
+        from robolab.lab_dataset import unbalanced
+
+        self.assertFalse(unbalanced([22, 14, 14, 5]))     # a cluster's ball in lab_c: 55 episodes, within chance
+        self.assertTrue(unbalanced([20, 20, 15, 0]))      # an empty quarter is not chance
+        self.assertTrue(unbalanced([60, 60, 65, 15]))     # phase A sizes: the 10 % rule decides, as before
+        self.assertFalse(unbalanced([30, 0, 0, 0]))       # too few to judge
+
+
 if __name__ == '__main__':
     unittest.main()
