@@ -16,6 +16,9 @@ from robolab.lab_sampling import scene_report
 DOCUMENT, CASES, CONTROLS = plan_document('a0')
 PLANNED = [case for case in CASES if case.role == 'planned']
 A0_PLAN_SHA256 = '08d95c60df34aa8fb7f6bd069ec4a85175eba520ad4b11af47fef0a764f6f0b9'
+# the collected lab_test and lab_2k datasets (phase A5) depend on these: phase C vocabulary must not change them
+LAB_TEST_PLAN_SHA256 = '09177b2f659528262e47d0708482419bb42fb341a7da88577909530244d59193'
+LAB_2K_PLAN_SHA256 = '12f135e63f9524c18e82f58156581a84107f2372dced50276d4df85eecbca71b'
 
 
 def by_scene(cases):
@@ -163,6 +166,11 @@ class LabPlanTests(unittest.TestCase):
         self.assertTrue(all(case.phrasing == 'seen' for case in dev))
         self.assertEqual(plan_document('lab_test')[0]['plan_sha256'], self.test_document['plan_sha256'])
 
+    def test_collected_plans_keep_their_digests(self):
+        self.assertEqual(self.test_document['plan_sha256'], LAB_TEST_PLAN_SHA256)
+        self.assertEqual(self.dev_document['plan_sha256'], LAB_2K_PLAN_SHA256)
+        self.assertEqual(set(self.dev_document['part_names']), set(PART_NAMES))        # phase A words only
+
     def test_held_out_categories_and_parts_stay_in_their_splits(self):
         for case in self.test_cases+self.dev_cases:
             category = CATEGORIES[case.category]
@@ -229,6 +237,55 @@ class LabPlanTests(unittest.TestCase):
         hammer = next(parts['head'] for key, parts in by_scene.items() if key.startswith('hammer/'))
         head, grip = part_heading_deg(hammer, 'head'), part_heading_deg(hammer, 'handle')
         self.assertAlmostEqual(abs((head-grip+180) % 360-180), 180., delta=1.)
+
+
+
+class PhaseCVocabularyTests(unittest.TestCase):
+    """DATA_GENERATOR_DESIGN_BC.md 2.3: the odd shapes' categories and part words."""
+
+    def test_every_category_names_its_parts(self):
+        from robolab.lab_dataset import ALL_PART_NAMES, PART_NAMES_C, PHASE_C_CATEGORIES
+        from robolab.objects import CATEGORY_CLASSES
+        from robolab.parts import PART_TYPES
+
+        self.assertEqual(PHASE_C_CATEGORIES, {name for name, cls in CATEGORY_CLASSES.items()
+                                              if cls.__module__.endswith('odd_shapes')})
+        self.assertFalse(set(PART_NAMES) & set(PART_NAMES_C))
+        for name in PHASE_C_CATEGORIES:
+            category = CATEGORIES[name]
+            with self.subTest(category=name):
+                for part in category.askable:
+                    self.assertIn(part, PART_TYPES)
+                    seen, held_out = ALL_PART_NAMES[part]
+                    self.assertTrue(seen and held_out)
+                target = CATEGORY_CLASSES[name].sample(f'{name}/0')
+                offered = {part.part_type for part in target.part_table().parts if part.graspable}
+                if name == 'block_cluster':
+                    self.assertLessEqual(offered, set(category.askable))     # one cluster offers some kinds
+                else:
+                    self.assertEqual(offered, set(category.askable))
+        self.assertEqual({name for name in PHASE_C_CATEGORIES if CATEGORIES[name].held_out}, {'t_block'})
+        self.assertEqual(CATEGORIES['t_block'].askable, CATEGORIES['l_block'].askable)   # seen words, new shape
+
+    def test_held_out_words_never_show_in_seen_wording(self):
+        """The audit looks for held-out names and nouns inside development instructions, as substrings."""
+        from robolab.lab_dataset import ALL_PART_NAMES
+
+        seen = {name for names, _ in ALL_PART_NAMES.values() for name in names}
+        held_out = {name for _, names in ALL_PART_NAMES.values() for name in names}
+        self.assertFalse(seen & held_out)
+        nouns = {category.noun.lower() for category in CATEGORIES.values() if not category.held_out}
+        held_nouns = {category.noun.lower() for category in CATEGORIES.values() if category.held_out}
+        wording = seen | nouns | {template.lower() for template in TEMPLATES['seen']}
+        for word in held_out | held_nouns:
+            with self.subTest(word=word):
+                self.assertFalse(any(word in text for text in wording))
+
+    def test_plans_record_the_words_they_use(self):
+        from robolab.lab_dataset import ALL_PART_NAMES, plan_part_names
+
+        self.assertIs(plan_part_names(['mug', 'hammer']), PART_NAMES)
+        self.assertIs(plan_part_names(['mug', 'l_block']), ALL_PART_NAMES)
 
 
 if __name__ == '__main__':

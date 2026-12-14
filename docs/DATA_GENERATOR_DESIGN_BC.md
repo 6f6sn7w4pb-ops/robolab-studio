@@ -8,7 +8,7 @@
 
 | 问题 | 草案的建议 |
 | --- | --- |
-| C 类（奇怪形状）做什么 | **约 8 个"按形状命名"的类别**（L 形块、带钮块、插销板、三层塔……），部位按几何叫（长臂/短臂、旋钮/底座、圆销/方销、顶层/中层/底层）；再加 **1–2 个"随机拼块"类别**，部位名按大小、形状、位置现算，保证在一个物体里只指一个部位 |
+| C 类（奇怪形状）做什么 | **8 个"按形状命名"的 C1 类别**（L 形块、带钮块、插销板、三层塔、圆方端棒、台阶块、双柱板进训练，T 形块整类留出），部位按几何叫（长臂/短臂、旋钮/底座、圆销/方销、顶层/中层/底层、圆端/方端、高/低）；再加 **1 个"随机拼块"类别**（C2），部位名按种类叫。训练类别 A 7 个 + C 8 个 = 15 个 |
 | C 类长什么样 | 5 个原型已经做出来（第 2.4 节效果图，C1 四类、C2 一类）：全部由长方体、圆柱和球拼成，**一个物体只用一种颜色**，只能靠几何分部位；每类 16 个个体放下后全部静止 |
 | B 类（PartNet-Mobility）怎么用 | 已下载并核对（3.26 GB，放在仓库外）。按我们的抓取约束，能用的只有约 8 类、270 个物体，每类 14–57 个（3.1 节）。**建议只做测试**（"真实形状"测试划分），不进训练 |
 | 5,000 条怎么组成 | 现有 2,000 条 A 类不动，**新增约 3,000 条 C 类**（约 10 个类别 × 每类约 300 条）；训练类别 7 + 10 = 17 个，落在计划的 15–20 个之内 |
@@ -38,7 +38,7 @@ A 类都是日常物体：模型可能靠"杯子的把手在侧面"这种常识�
 
 ### 2.2 两种做法
 
-**C1：按形状命名的类别**（建议做 6–8 个）。每类有固定的结构和部位，类别名本身是一个几何描述，部位词按四种方式区分：
+**C1：按形状命名的类别**（定为 8 个：7 个训练，T 形块整类留出；2026-12-14 实现）。每类有固定的结构和部位，类别名本身是一个几何描述，部位词按几种方式区分：
 
 | 部位词怎么区分 | 原型类别 | 部位 | 指令例子 |
 | --- | --- | --- | --- |
@@ -46,8 +46,12 @@ A 类都是日常物体：模型可能靠"杯子的把手在侧面"这种常识�
 | 作用 | 带钮块 `knobbed_block` | knob、base | "Grasp the knob of the knobbed block and lift it." |
 | 形状 | 插销板 `peg_board` | round peg、square peg（板太低，不问） | "Grasp the square peg of the peg board and lift it." |
 | 位置 | 三层塔 `stepped_tower` | top tier、middle tier、bottom tier | "Lift the stepped tower by holding its middle tier." |
+| 形状 | 圆方端棒 `round_end_bar`（叫 rod） | rounded end、square end（两半一样长，只差端头） | "Pick up the rod by its rounded end." |
+| 高低 | 台阶块 `step_block` | low step、high step（高度差 ≥ 2.5 cm） | "Grasp the high step of the step block and lift it." |
+| 高低 | 双柱板 `post_board` | tall post、short post（一样粗，哪边高随机；板不问） | "Lift the post board by holding its short post." |
+| 大小（**整类留出**） | T 形块 `t_block` | long arm、short arm（和 L 形块同样的词，形状不同） | "Pick up the T-shaped block by its short arm." |
 
-还可以加的候选：T 形块（两段也叫 long arm、short arm，和 L 形块部位词相同、形状不同，适合做整类留出，见 4.3 节）、一端圆一端方的棒（rounded end、square end，圆端用胶囊或八棱柱拼）、拱形块（leg、top beam）、两种粗细的十字块等。原则：
+T 形块的横杆取 11–12 cm、竖杆 19.5–21.5 cm：手指夹横杆时要避开竖杆，横杆短了没有可抓的位置，竖杆还要至少是横杆的 1.6 倍。没做的候选：拱形块（leg、top beam：抓腿时上面的横梁会挡住手）、十字块（和 L、T 形块的词重复）。原则：
 - 部位词只描述几何，**不用左右、前后这类随视角变的词**（上下可以用，物体放稳后上下不变）；
 - **同一物体里两个部位的差别要一眼能看出来**：例如 L 形块长臂至少是短臂的 1.6 倍；插销板两根销大小相近，只差圆和方；
 - **不能像留出类别**：不做两端大、中间细的形状（像哑铃），不做带盖的圆筒（像喷雾罐），不做带长把的深盆（像炖锅）；
@@ -66,7 +70,7 @@ C2 原型 `block_cluster` 先做了最简单的一版：底座两端各一个顶
 
 ### 2.3 新的部位类型和说法
 
-C1 四个原型新增 9 个部位类型：long arm、short arm、knob、base、round peg、square peg、top tier、middle tier、bottom tier；C2 原型再加 5 个：ball、round post、square post、cube、side arm（base 和 C1 共用）。每个部位类型照 A 期第 7 节的做法配已见和留出的同义词，例如：
+C 类共 20 个部位类型（C1 15 个，C2 再加 5 个，base 两边共用），都照 A 期第 7 节的做法配已见和留出的说法（`lab_dataset.PART_NAMES_C`）：
 
 | 部位 | 已见 | 留出 |
 | --- | --- | --- |
@@ -75,12 +79,18 @@ C1 四个原型新增 9 个部位类型：long arm、short arm、knob、base、r
 | base | base | bottom block |
 | round peg / square peg | round peg / square peg | cylindrical peg / box-shaped peg |
 | 各层 | top tier、middle tier、bottom tier | top level、middle level、bottom level |
+| rounded end / square end | rounded end、round end / square end、flat end | curved end / squared-off end |
+| low step / high step | low step、lower step / high step、higher step | shorter step / taller step |
+| tall post / short post | tall post、taller post / short post、shorter post | high post / low post |
+| ball / round post / square post / cube / side arm（C2） | 同名 | sphere / cylindrical post / box-shaped post / cubic block / side branch |
 
-泄漏审计照旧检查：留出说法、留出类别、留出部位词都不出现在训练和验证里。
+泄漏审计照旧检查：留出说法、留出类别、留出部位词都不出现在训练和验证里。审计按字符串包含来查，所以留出的说法和类别名（T-shaped block）都不能是任何已见说法、类别名或句式的一部分（有测试检查）。
+
+A 期和 C 期的说法分两张表：只用 A 类的计划仍只记录 A 期的说法，所以已经采集的 a0、lab_test、lab_2k 计划校验码不变（有测试锁住）；用到 C 类的计划记录两张表。
 
 ### 2.4 原型（2026-12-04）
 
-五个原型类别写在 `robolab/objects/odd_shapes.py`（草案分支，还没合并），用 A 期的 `scripts/check_objects.py` 做了静止检查和效果图：
+C 类都写在 `robolab/objects/odd_shapes.py`，用 A 期的 `scripts/check_objects.py` 做了静止检查和效果图（前 5 类 12-04 做原型，后 4 类 12-14 加）：
 
 | 类别 | 尺寸（长 × 宽 × 高） | 质量 | 放下后静止 |
 | --- | --- | --- | --- |
@@ -89,12 +99,20 @@ C1 四个原型新增 9 个部位类型：long arm、short arm、knob、base、r
 | 插销板 | 板 12–16 × 5–6.5 × 1.8–2.5 cm，销 2.6–3.4 cm、高 3.5–4.5 cm | 0.12–0.23 kg | 16/16 |
 | 三层塔 | 底层 5.6–6.6 cm 见方，每层缩 1.2–1.8 cm，每层高 3–3.3 cm | 0.10–0.22 kg | 16/16 |
 | 随机拼块（C2） | 底座 13–16 × 4.5–6.5 × 3.2–4 cm；顶块 2.6–3.6 cm，柱高 4.5–6 cm；侧臂伸出 4–6 cm | 0.19–0.33 kg | 16/16 |
+| 圆方端棒 | 长 14–18 cm、宽 3–4 cm、高 3.2–4 cm；圆端的竖立圆柱离桌 1 mm | 0.10–0.22 kg | 16/16 |
+| 台阶块 | 低台阶 6–8 cm 长、高 3.2–3.8 cm；高台阶 5–7 cm 长、高 6.3–7.5 cm；宽 4.5–6 cm | 0.17–0.34 kg | 16/16 |
+| 双柱板 | 板 11.5–16 × 5–6.5 × 1.8–2.5 cm；柱直径 2.6–3.4 cm，高柱 5.8–7 cm、矮柱 3.2–3.8 cm | 0.11–0.24 kg | 16/16 |
+| T 形块（留出） | 竖杆 19.5–21.5 cm、横杆 11–12 cm、宽 3–3.6 cm、高 3.2–4 cm | 0.17–0.33 kg | 16/16 |
 
 ![L 形块](figures/objects/l_block.png)
 ![带钮块](figures/objects/knobbed_block.png)
 ![插销板](figures/objects/peg_board.png)
 ![三层塔](figures/objects/stepped_tower.png)
 ![随机拼块](figures/objects/block_cluster.png)
+![圆方端棒](figures/objects/round_end_bar.png)
+![台阶块](figures/objects/step_block.png)
+![双柱板](figures/objects/post_board.png)
+![T 形块](figures/objects/t_block.png)
 
 每张图上两排是 8 个个体的特写（随机拼块的标签里写着它可问的部位），下面一排是外部相机看到的 224 × 224 图像（和训练数据一样）。
 
@@ -109,6 +127,7 @@ C1 四个原型新增 9 个部位类型：long arm、short arm、knob、base、r
 - 教师验收要实际生成示范（每个部位约 200 个场景），**要等试训结束、显卡空出来再跑**。
 - **实现（2026-12-14）**：通用生成器写在 `OddShape.grasp_options`（`robolab/objects/odd_shapes.py`），复用教师已有的 `shape_options`（长方体沿两个水平轴、立着的圆柱和球从四个方向横向夹），沿部位每 1.5 cm 取一个位置，越靠中间越优先；指垫落在部位的高度范围内，指尖离部位自己的底面（桌面，或它下面那块）至少 4 mm。5 类各抽 200 个物体，每个可问部位都有 2–13 个候选。随机拼块的球改为立在 1.5 cm 的短柱上（短柱也算球这个部位），手指才能夹到球的中部。
   - 开发时的小检查（每个部位 3 个场景，共 30 条，不是验收）：28 条成功；执行了的抓取全部成功，2 条是教师因手臂会擦到机械臂桌而拒绝规划（L 形块长臂、三层塔底层各 1 条，物体离机械臂近时 A 类也有这种情况，正式生成用备用场景顶上）。
+  - 后加的 4 类（12-14）同样各部位 3 个场景，共 24 条：22 条成功；执行了的全部成功，2 条规划被拒（台阶块高台阶旁有障碍物，T 形块短臂够不着/关节到限）。
 
 ---
 

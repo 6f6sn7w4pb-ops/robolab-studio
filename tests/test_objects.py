@@ -29,6 +29,7 @@ class SamplingTests(unittest.TestCase):
         self.assertEqual(set(CATEGORY_CLASSES), {'mug', 'tumbler', 'bottle', 'hammer', 'frying_pan', 'flashlight',
                                                  'spray_can', 'saucepan', 'dumbbell',
                                                  'l_block', 'knobbed_block', 'peg_board', 'stepped_tower',
+                                                 'round_end_bar', 'step_block', 'post_board', 't_block',
                                                  'block_cluster'})   # phase C
         for cls in CATEGORY_CLASSES.values():
             first = cls.sample(f'{cls.category}/7')
@@ -269,7 +270,9 @@ class OddShapeTests(unittest.TestCase):
                                           TABLE_GAP_M)
         from robolab.objects.odd_shapes import BlockCluster, KnobbedBlock, LBlock, PegBoard, SteppedTower
 
-        for cls in (LBlock, KnobbedBlock, PegBoard, SteppedTower, BlockCluster):
+        from robolab.objects.odd_shapes import PostBoard, RoundEndBar, StepBlock, TBlock
+
+        for cls in (LBlock, KnobbedBlock, PegBoard, SteppedTower, BlockCluster, RoundEndBar, StepBlock, PostBoard, TBlock):
             for target in samples(cls)[:40]:
                 for part in target.part_table().parts:
                     options = target.grasp_options(part.name)
@@ -325,6 +328,29 @@ class OddShapeTests(unittest.TestCase):
             self.assertTrue(tower.bottom_side_m <= .07 and 3*tower.tier_height_m <= .10)
             self.assertTrue(tower.bottom_side_m > tower.middle_side_m > tower.top_side_m)
 
+    def test_new_c1_categories_keep_their_contrasts(self):
+        from robolab.objects.base import FINGER_HALF_WIDTH_M
+        from robolab.objects.odd_shapes import ROUND_LIFT_M, PostBoard, RoundEndBar, StepBlock, TBlock
+
+        for rod in samples(RoundEndBar):
+            halves = {geom.name: geom for geom in rod.geoms()}
+            self.assertAlmostEqual(halves['square_end'].size[0], halves['rounded_end'].size[0])   # same length
+            self.assertAlmostEqual(float(halves['rounded_cap'].aabb()[0][2]), ROUND_LIFT_M)       # cap off the table
+            self.assertTrue(rod.width_m <= .07 and rod.height_m >= .03)
+        for block in samples(StepBlock):
+            self.assertGreaterEqual(block.high_height_m-block.low_height_m, .025)
+            self.assertTrue(block.width_m <= .07 and block.low_height_m >= .03)
+        boards = samples(PostBoard)
+        self.assertEqual({board.tall_first for board in boards}, {True, False})          # position does not tell
+        for board in boards:
+            self.assertGreaterEqual(board.tall_height_m-board.short_height_m, .02)
+            self.assertGreaterEqual(board.post_spacing_m-board.post_diameter_m, .03)
+        for block in samples(TBlock):
+            self.assertGreaterEqual(block.stem_length_m, 1.6*block.crossbar_length_m)
+            # a grasp on the crossbar keeps the closing finger clear of the stem
+            clear = block.width_m/2+FINGER_HALF_WIDTH_M+.005
+            self.assertTrue(any(abs(option.position[1]) >= clear for option in block.grasp_options('short_arm')))
+
     def test_cluster_parts_are_named_by_kind_and_unique(self):
         from robolab.objects.odd_shapes import BlockCluster
 
@@ -341,9 +367,10 @@ class OddShapeTests(unittest.TestCase):
         self.assertTrue(any(cluster.side_arm_m for cluster in clusters))
 
     def test_one_colour_per_object(self):
-        from robolab.objects.odd_shapes import BlockCluster, KnobbedBlock, LBlock, PegBoard, SteppedTower
+        from robolab.objects.odd_shapes import (BlockCluster, KnobbedBlock, LBlock, PegBoard, PostBoard, RoundEndBar,
+                                                StepBlock, SteppedTower, TBlock)
 
-        for cls in (LBlock, KnobbedBlock, PegBoard, SteppedTower, BlockCluster):
+        for cls in (LBlock, KnobbedBlock, PegBoard, SteppedTower, BlockCluster, RoundEndBar, StepBlock, PostBoard, TBlock):
             for target in samples(cls)[:20]:
                 table = target.part_table()
                 self.assertEqual({target.part_rgba(part.name) for part in table.parts}, {target.rgba()})

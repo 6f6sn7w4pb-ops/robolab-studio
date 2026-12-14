@@ -1,13 +1,18 @@
 """Phase C: odd shapes whose parts are named by geometry (docs/DATA_GENERATOR_DESIGN_BC.md, decided 2026-12-14).
 
-Four C1 categories, one per kind of part word the design proposes (docs/DATA_GENERATOR_DESIGN_BC.md):
+C1 categories, each naming its parts by one kind of word the design proposes (docs/DATA_GENERATOR_DESIGN_BC.md):
 
 - L-shaped block: size words, long arm and short arm;
 - knobbed block: role words, knob and base;
 - peg board: shape words, round peg and square peg (which side is which is drawn, so position does not tell);
 - stepped tower: position words, top, middle and bottom tier;
+- rod: shape words, rounded end and square end (the two halves are the same but for their ends);
+- step block: height words, low step and high step;
+- post board: height words, tall post and short post (which side is which is drawn);
+- T-shaped block, the held-out C1 category: its stem and crossbar are the long arm and the short arm, the L-shaped
+  block's part words on another shape;
 
-and one C2 prototype, the block cluster: a base with different pieces on it, each part named by its kind.
+and one C2 category, the block cluster: a base with different pieces on it, each part named by its kind.
 
 Every object has one colour, so only geometry tells its parts apart. Everything lies or stands on box faces
 (design 3.2: nothing round rests on the table), and every part that may be asked for is at most 7 cm across the
@@ -27,6 +32,7 @@ from .base import (FINGERTIP_BELOW_SITE_M, LOWEST_SITE_M, OBJECT_SEED, PAD_CENTR
                    quat_matrix, register, site_band)
 
 OPTION_STEP_M = .015                   # spacing of the grasps along a part
+ROUND_LIFT_M = .001                    # a standing cylinder that caps a lying part stays this far above the table
 
 COLORS = {'red': (.70, .18, .15), 'orange': (.85, .45, .12), 'yellow': (.88, .74, .18), 'green': (.25, .55, .28),
           'teal': (.15, .52, .55), 'blue': (.20, .34, .66), 'purple': (.45, .28, .60), 'grey': (.55, .56, .58),
@@ -224,6 +230,145 @@ class SteppedTower(OddShape):
             geoms.append(GeomSpec(name, 'box', (side/2, side/2, height/2), (0., 0., height*(index+.5)), name, quat))
         return geoms
 
+
+
+@register
+@dataclass(frozen=True)
+class RoundEndBar(OddShape):
+    """A bar lying flat whose one end is rounded in plan view (a standing cylinder as wide as the bar caps it) and
+    whose other end is square. The two parts are the bar's halves, the same size: only the ends tell them apart.
+    The cap stands 1 mm above the table (design 3.2: no round face rests on it); the bar carries the object."""
+    category: ClassVar[str] = 'round_end_bar'
+    family: ClassVar[str] = 'round_end_bar'
+    parts: ClassVar[tuple] = (('rounded_end', 'rounded_end', True), ('square_end', 'square_end', True))
+    length_m: float = .160               # square end to the tip of the rounded end
+    width_m: float = .035
+    height_m: float = .036
+    density: float = 700.
+    color: str = 'teal'
+
+    @classmethod
+    def sample(cls, key, seed=OBJECT_SEED):
+        return cls(length_m=_value(seed, key, 'length_m', .140, .180), width_m=_value(seed, key, 'width_m', .030, .040),
+                   height_m=_value(seed, key, 'height_m', .032, .040),
+                   density=round(draw(seed, key, 'density', 500., 900.)), color=choose(seed, key, 'color', tuple(COLORS)))
+
+    def geoms(self):
+        length, width, height = self.length_m, self.width_m, self.height_m
+        start, cap = -length/2, length/2-width/2          # the square end; the cap's axis (+x end)
+        middle = (start+cap)/2
+        return [GeomSpec('square_end', 'box', ((middle-start)/2, width/2, height/2), ((start+middle)/2, 0., height/2),
+                         'square_end'),
+                GeomSpec('rounded_end', 'box', ((cap-middle)/2, width/2, height/2), ((middle+cap)/2, 0., height/2),
+                         'rounded_end'),
+                GeomSpec('rounded_cap', 'cylinder', (width/2, (height-ROUND_LIFT_M)/2),
+                         (cap, 0., ROUND_LIFT_M+(height-ROUND_LIFT_M)/2), 'rounded_end')]
+
+
+@register
+@dataclass(frozen=True)
+class StepBlock(OddShape):
+    """Two boxes side by side along x, as wide as each other: a low step and a high step at least 2.5 cm taller."""
+    category: ClassVar[str] = 'step_block'
+    family: ClassVar[str] = 'step_block'
+    parts: ClassVar[tuple] = (('low_step', 'low_step', True), ('high_step', 'high_step', True))
+    low_length_m: float = .070
+    high_length_m: float = .060
+    width_m: float = .052                # the fingers close across it: at most 7 cm
+    low_height_m: float = .035
+    high_height_m: float = .068
+    density: float = 700.
+    color: str = 'orange'
+
+    @classmethod
+    def sample(cls, key, seed=OBJECT_SEED):
+        return cls(low_length_m=_value(seed, key, 'low_length_m', .060, .080),
+                   high_length_m=_value(seed, key, 'high_length_m', .050, .070),
+                   width_m=_value(seed, key, 'width_m', .045, .060),
+                   low_height_m=_value(seed, key, 'low_height_m', .032, .038),
+                   high_height_m=_value(seed, key, 'high_height_m', .063, .075),
+                   density=round(draw(seed, key, 'density', 500., 900.)), color=choose(seed, key, 'color', tuple(COLORS)))
+
+    def geoms(self):
+        low, high, width = self.low_length_m, self.high_length_m, self.width_m
+        start = -(low+high)/2
+        return [GeomSpec('low_step', 'box', (low/2, width/2, self.low_height_m/2), (start+low/2, 0., self.low_height_m/2),
+                         'low_step'),
+                GeomSpec('high_step', 'box', (high/2, width/2, self.high_height_m/2),
+                         (start+low+high/2, 0., self.high_height_m/2), 'high_step')]
+
+
+@register
+@dataclass(frozen=True)
+class PostBoard(OddShape):
+    """A low board with two round posts of the same thickness, a tall one and a short one; which end has which is
+    drawn. The board is too low to hold (design 3.2), so only the posts are asked for."""
+    category: ClassVar[str] = 'post_board'
+    family: ClassVar[str] = 'post_board'
+    parts: ClassVar[tuple] = (('tall_post', 'tall_post', True), ('short_post', 'short_post', True),
+                              ('board', 'other', False))
+    board_length_m: float = .150
+    board_width_m: float = .058
+    board_height_m: float = .022
+    post_diameter_m: float = .030
+    tall_height_m: float = .062          # above the board
+    short_height_m: float = .035
+    post_spacing_m: float = .080         # between the posts' axes
+    tall_first: bool = True              # the tall post at -x
+    density: float = 700.
+    color: str = 'purple'
+
+    @classmethod
+    def sample(cls, key, seed=OBJECT_SEED):
+        spacing = _value(seed, key, 'post_spacing_m', .065, .090)
+        return cls(board_length_m=round(spacing+_value(seed, key, 'board_margin_m', .050, .070), 4),
+                   board_width_m=_value(seed, key, 'board_width_m', .050, .065),
+                   board_height_m=_value(seed, key, 'board_height_m', .018, .025),
+                   post_diameter_m=_value(seed, key, 'post_diameter_m', .026, .034),
+                   tall_height_m=_value(seed, key, 'tall_height_m', .058, .070),
+                   short_height_m=_value(seed, key, 'short_height_m', .032, .038), post_spacing_m=spacing,
+                   tall_first=choose(seed, key, 'tall_first', (True, False)),
+                   density=round(draw(seed, key, 'density', 500., 900.)), color=choose(seed, key, 'color', tuple(COLORS)))
+
+    def geoms(self):
+        top, radius = self.board_height_m, self.post_diameter_m/2
+        tall_x = -self.post_spacing_m/2 if self.tall_first else self.post_spacing_m/2
+        return [GeomSpec('board', 'box', (self.board_length_m/2, self.board_width_m/2, top/2), (0., 0., top/2), 'board'),
+                GeomSpec('tall_post', 'cylinder', (radius, self.tall_height_m/2), (tall_x, 0., top+self.tall_height_m/2),
+                         'tall_post'),
+                GeomSpec('short_post', 'cylinder', (radius, self.short_height_m/2),
+                         (-tall_x, 0., top+self.short_height_m/2), 'short_post')]
+
+
+@register
+@dataclass(frozen=True)
+class TBlock(OddShape):
+    """The held-out C1 category: a stem lying flat (the long arm) with a crossbar across one end (the short arm),
+    the L-shaped block's part words on another shape. The crossbar is long enough that a finger closing on it beside
+    the stem stays clear of the stem; the stem is at least 1.6 times the crossbar."""
+    category: ClassVar[str] = 't_block'
+    family: ClassVar[str] = 't_block'
+    parts: ClassVar[tuple] = (('long_arm', 'long_arm', True), ('short_arm', 'short_arm', True))
+    stem_length_m: float = .205          # along x, the crossbar's width included
+    crossbar_length_m: float = .115      # along y
+    width_m: float = .033                # of both bars
+    height_m: float = .036
+    density: float = 700.
+    color: str = 'green'
+
+    @classmethod
+    def sample(cls, key, seed=OBJECT_SEED):
+        return cls(stem_length_m=_value(seed, key, 'stem_length_m', .195, .215),
+                   crossbar_length_m=_value(seed, key, 'crossbar_length_m', .110, .120),
+                   width_m=_value(seed, key, 'width_m', .030, .036), height_m=_value(seed, key, 'height_m', .032, .040),
+                   density=round(draw(seed, key, 'density', 500., 900.)), color=choose(seed, key, 'color', tuple(COLORS)))
+
+    def geoms(self):
+        stem, cross, width, height = self.stem_length_m, self.crossbar_length_m, self.width_m, self.height_m
+        start, joint = -stem/2, stem/2-width                # the stem runs from start to the crossbar's inner side
+        return [GeomSpec('long_arm', 'box', ((joint-start)/2, width/2, height/2), ((start+joint)/2, 0., height/2),
+                         'long_arm'),
+                GeomSpec('short_arm', 'box', (width/2, cross/2, height/2), (stem/2-width/2, 0., height/2), 'short_arm')]
 
 # C2: a random cluster of blocks on a base. The kinds on top are all different, so each part's name (its kind)
 # is unique within the object by construction; the design's general rule (2.2: size and position words, a name used

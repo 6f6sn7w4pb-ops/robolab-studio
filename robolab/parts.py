@@ -39,6 +39,12 @@ PART_TYPES = {
     'square_post': ('square post', '方柱'),
     'cube': ('cube', '方块'),
     'side_arm': ('side arm', '侧臂'),
+    'rounded_end': ('rounded end', '圆端'),
+    'square_end': ('square end', '方端'),
+    'low_step': ('low step', '低台阶'),
+    'high_step': ('high step', '高台阶'),
+    'tall_post': ('tall post', '高柱'),
+    'short_post': ('short post', '矮柱'),
     # Geoms that belong to no askable part (a mug's bottom disk). Never asked for.
     'other': ('other', '其他部分'),
 }
