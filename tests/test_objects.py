@@ -376,5 +376,27 @@ class OddShapeTests(unittest.TestCase):
                 self.assertEqual({target.part_rgba(part.name) for part in table.parts}, {target.rgba()})
 
 
+
+class AcceptanceDrawTests(unittest.TestCase):
+    """scripts/evaluate_object_teacher.py: a block cluster is drawn until it has the part under test."""
+
+    def test_clusters_are_drawn_with_the_part_and_others_keep_their_keys(self):
+        import importlib.util
+        from pathlib import Path
+
+        spec = importlib.util.spec_from_file_location(
+            'evaluate_object_teacher', Path(__file__).resolve().parents[1]/'scripts'/'evaluate_object_teacher.py')
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        for kind in ('ball', 'round_post', 'square_post', 'cube', 'side_arm', 'base'):
+            for index in range(5):
+                key, scene = script.draw_scene('block_cluster', kind, index)
+                self.assertIn(kind, {part.part_type for part in scene.part_table.parts})
+                self.assertTrue(key.startswith(f'teacher/block_cluster/{kind}/{index}'))
+                self.assertEqual(script.draw_scene('block_cluster', kind, index)[0], key)       # reproducible
+        for category, part in (('mug', 'handle'), ('l_block', 'short_arm'), ('stepped_tower', 'middle_tier')):
+            self.assertEqual(script.draw_scene(category, part, 3)[0], f'teacher/{category}/{part}/3')
+
+
 if __name__ == '__main__':
     unittest.main()
