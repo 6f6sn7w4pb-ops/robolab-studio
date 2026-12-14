@@ -10,6 +10,8 @@ openpi pins LeRobot at commit 0cf86487 (dataset format v2.1), so this script use
   $PY scripts/convert_p4_to_lerobot.py append-test --hdf5 outputs/p4d_lab/export/p4_osc_train.hdf5 --scratch-root <empty dir>
   $PY scripts/convert_p4_to_lerobot.py compare robolab/p4d_v1_train robolab/p4d_v1_train_clean
   $PY scripts/convert_p4_to_lerobot.py convert --hdf5 outputs/lab_a0/export/lab_train.hdf5 --repo-id robolab/lab_a0_train
+  $PY scripts/convert_p4_to_lerobot.py convert --hdf5 outputs/lab_2k/export/lab_train.hdf5 \
+      --hdf5 outputs/lab_c/export/lab_train.hdf5 --repo-id robolab/lab_5k_train      # one dataset from several views
 
 verify is the reproducible evidence: it reads the HDF5 directly (not through iter_policy_frames) and requires every
 image of the LeRobot dataset to equal the HDF5 image flipped horizontally, pixel for pixel, plus exact state, actions,
@@ -35,6 +37,7 @@ narrows the list); a P4 view has none. They are float32 and must be finite (memb
   correction         1 inside a teacher correction segment
 """
 import argparse
+import contextlib
 from dataclasses import dataclass
 import hashlib
 import json
@@ -233,35 +236,48 @@ def convert(args):
     root = home/args.repo_id
     if root.exists():
         raise SystemExit(f'{root} already exists; this script never overwrites or deletes a dataset.')
-    hdf5 = Path(args.hdf5).resolve()
-    with h5py.File(hdf5, 'r') as handle:
-        schema = handle.attrs['schema']
-        if schema not in READERS:
-            raise SystemExit('Not a RoboLab training view (P4 v1 or lab v2)')
-        if int(handle.attrs['control_frequency_hz']) != FPS:
-            raise SystemExit(f"Recording frequency {handle.attrs['control_frequency_hz']} Hz != fps {FPS}")
-        extra = default_extras(schema) if args.extra is None else sorted(args.extra)
-        if extra and schema != LAB_SCHEMA:
-            raise SystemExit('Extra fields need a lab training view v2')
-        demos = demo_names(handle)[:args.limit or None]
-        features = features_for(handle, extra)
-        source = {key: (value.decode() if isinstance(value, bytes) else
-                        value.item() if hasattr(value, 'item') else value)
-                  for key, value in handle.attrs.items() if key in ('schema', 'split', 'plan_sha256', 'source_index_sha256',
-                                                                    'control_frequency_hz', 'image_convention')}
-    print(json.dumps(dict(event='start', root=str(root), demos=len(demos), fps=FPS, image_convention=IMAGE_CONVENTION,
-                          extra=extra)), flush=True)
+    paths = [Path(path).resolve() for path in args.hdf5]
+    inputs = []                         # (path, demos, source attributes) per training view, in the order given
+    for hdf5 in paths:
+        with h5py.File(hdf5, 'r') as handle:
+            schema = handle.attrs['schema']
+            if schema not in READERS:
+                raise SystemExit(f'{hdf5}: not a RoboLab training view (P4 v1 or lab v2)')
+            if int(handle.attrs['control_frequency_hz']) != FPS:
+                raise SystemExit(f"{hdf5}: recording frequency {handle.attrs['control_frequency_hz']} Hz != fps {FPS}")
+            if not inputs:
+                extra = default_extras(schema) if args.extra is None else sorted(args.extra)
+                if extra and schema != LAB_SCHEMA:
+                    raise SystemExit('Extra fields need a lab training view v2')
+                features = features_for(handle, extra)
+            elif features_for(handle, extra) != features:
+                raise SystemExit(f'{hdf5}: its features differ from those of {paths[0]}; they cannot share a dataset')
+            source = {key: (value.decode() if isinstance(value, bytes) else
+                            value.item() if hasattr(value, 'item') else value)
+                      for key, value in handle.attrs.items() if key in ('schema', 'split', 'plan_sha256',
+                                                                        'source_index_sha256', 'control_frequency_hz',
+                                                                        'image_convention')}
+            inputs.append((hdf5, demo_names(handle)[:args.limit or None], source))
+    print(json.dumps(dict(event='start', root=str(root), demos=sum(len(demos) for _, demos, _ in inputs), fps=FPS,
+                          image_convention=IMAGE_CONVENTION, extra=extra, inputs=len(inputs))), flush=True)
     began = time.monotonic()
     dataset = LeRobotDataset.create(repo_id=args.repo_id, fps=FPS, root=root, robot_type=ROBOT_TYPE, features=features,
                                     use_videos=False, image_writer_threads=args.threads, image_writer_processes=0)
+    episodes = []
     try:
-        episodes = write_episodes(dataset, hdf5, demos, extra)
+        for index, (hdf5, demos, _) in enumerate(inputs):
+            written = write_episodes(dataset, hdf5, demos, extra)
+            if len(inputs) > 1:
+                for episode in written:
+                    episode['source'] = index
+            episodes += written
     finally:
         dataset.stop_image_writer()
+    sources = [dict(path=str(hdf5), sha256=sha256_file(hdf5), **source) for hdf5, _, source in inputs]
     manifest = dict(schema=SCHEMA, repo_id=args.repo_id, root=str(root), lerobot_codebase_version=CODEBASE_VERSION,
                     fps=FPS, image_convention=IMAGE_CONVENTION, language=LANGUAGE, robot_type=ROBOT_TYPE,
                     features={key: dict(value, shape=list(value['shape'])) for key, value in features.items()},
-                    extra_fields=extra, source=dict(path=str(hdf5), sha256=sha256_file(hdf5), **source),
+                    extra_fields=extra, **(dict(source=sources[0]) if len(sources) == 1 else dict(sources=sources)),
                     episodes=episodes, total_episodes=len(episodes), total_frames=sum(e['frames'] for e in episodes),
                     robolab_code=git_state(), elapsed_s=round(time.monotonic()-began, 1))
     (root/MANIFEST).write_text(json.dumps(manifest, indent=2, ensure_ascii=False)+'\n', encoding='utf-8')
@@ -280,9 +296,15 @@ def verify(args, root=None):
     dataset = LeRobotDataset(args.repo_id, root=root)
     raw = dataset.hf_dataset.with_format(None)   # PIL images straight from the embedded PNG bytes
     problems, checked_images = [], 0
-    with h5py.File(Path(args.hdf5).resolve(), 'r') as handle:
-        demos = demo_names(handle)[:args.limit or None] if not args.demos else args.demos
-        expected_frames = sum(handle['data'][name]['actions'].shape[0] for name in demos)
+    paths = [Path(path).resolve() for path in (args.hdf5 if isinstance(args.hdf5, list) else [args.hdf5])]
+    with contextlib.ExitStack() as stack:
+        handles = [stack.enter_context(h5py.File(path, 'r')) for path in paths]
+        # the dataset's episodes are the views' demos in the order the views were given to convert
+        if args.demos:
+            demos = [(handles[0], name) for name in args.demos]
+        else:
+            demos = [(handle, name) for handle in handles for name in demo_names(handle)[:args.limit or None]]
+        expected_frames = sum(handle['data'][name]['actions'].shape[0] for handle, name in demos)
         if dataset.num_episodes != len(demos):
             problems.append(f'episodes {dataset.num_episodes} != {len(demos)}')
         if dataset.num_frames != expected_frames:
@@ -296,7 +318,7 @@ def verify(args, root=None):
             problems.append(f'extra fields missing from the dataset: {missing}')
         starts = dataset.episode_data_index['from'].tolist()
         ends = dataset.episode_data_index['to'].tolist()
-        for episode, name in enumerate(demos):
+        for episode, (handle, name) in enumerate(demos):
             demo = handle['data'][name]
             length = demo['actions'].shape[0]
             if ends[episode]-starts[episode] != length:
@@ -413,7 +435,7 @@ def compare(args):
     return report
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
     cmp = sub.add_parser('compare', help='byte-compare two datasets under $HF_LEROBOT_HOME')
@@ -421,18 +443,24 @@ def main(argv=None):
     cmp.add_argument('right')
     for name in ('convert', 'verify', 'append-test'):
         cmd = sub.add_parser(name)
-        cmd.add_argument('--hdf5', required=True, help='training view, e.g. outputs/p4d_lab/export/p4_osc_train.hdf5 '
-                                                       'or outputs/lab_a0/export/lab_train.hdf5')
         if name != 'append-test':
+            cmd.add_argument('--hdf5', required=True, action='append',
+                             help='training view, e.g. outputs/lab_a0/export/lab_train.hdf5; give it again to put '
+                                  'several views, with the same features, into one dataset in that order')
             cmd.add_argument('--repo-id', required=True, help='dataset name under $HF_LEROBOT_HOME, e.g. robolab/p4d_v1_train')
-            cmd.add_argument('--limit', type=int, default=0, help='first N demos only (0 = all)')
+            cmd.add_argument('--limit', type=int, default=0, help='first N demos of each view only (0 = all)')
         else:
+            cmd.add_argument('--hdf5', required=True, help='training view, e.g. outputs/p4d_lab/export/p4_osc_train.hdf5')
             cmd.add_argument('--scratch-root', required=True)
         if name == 'convert':
             cmd.add_argument('--extra', nargs='*', default=None, choices=sorted(EXTRA_FIELDS),
                              help='extra per-frame fields (default: all for a lab training view v2, none for P4)')
             cmd.add_argument('--threads', type=int, default=8, help='PNG writer threads')
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     args.demos = None
     if args.command == 'compare':
         return 0 if compare(args)['identical'] else 1

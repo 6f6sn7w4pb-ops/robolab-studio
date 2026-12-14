@@ -61,5 +61,19 @@ class ExtraFieldTests(unittest.TestCase):
         self.assertEqual(CONVERT.read_extras(demo(bad), ['part_center'])['part_center'].shape, (3, 3))
 
 
+
+class JoinedViewsTests(unittest.TestCase):
+    """One dataset from several training views (the 5,000-episode set: lab_2k and lab_c, DATA_GENERATOR_DESIGN_BC 4)."""
+
+    def test_convert_and_verify_take_several_views_in_order(self):
+        parser = CONVERT.build_parser()
+        for command in ('convert', 'verify'):
+            args = parser.parse_args([command, '--hdf5', 'a.hdf5', '--hdf5', 'b.hdf5', '--repo-id', 'robolab/x'])
+            self.assertEqual(args.hdf5, ['a.hdf5', 'b.hdf5'])
+        self.assertEqual(parser.parse_args(['convert', '--hdf5', 'a.hdf5', '--repo-id', 'robolab/x']).hdf5, ['a.hdf5'])
+        args = parser.parse_args(['append-test', '--hdf5', 'a.hdf5', '--scratch-root', 'scratch'])
+        self.assertEqual(args.hdf5, 'a.hdf5')                     # one view, as before
+
+
 if __name__ == '__main__':
     unittest.main()
