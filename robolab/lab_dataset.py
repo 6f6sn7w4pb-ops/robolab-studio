@@ -69,6 +69,32 @@ PART_NAMES = {
     'neck': (('neck',), ()),
     'rim': (('rim',), ('lip',)),
 }
+# Phase C part types (DATA_GENERATOR_DESIGN_BC.md 2.3), kept apart from PART_NAMES: a plan without phase C
+# categories records PART_NAMES alone, as before, so the digests of the plans already collected (a0, lab_test,
+# lab_2k) stay the same; a plan with phase C categories records both (plan_part_names).
+PART_NAMES_C = {
+    'long_arm': (('long arm', 'longer arm'), ('long leg',)),
+    'short_arm': (('short arm', 'shorter arm'), ('short leg',)),
+    'knob': (('knob',), ('nub',)),
+    'base': (('base',), ('bottom block',)),
+    'round_peg': (('round peg',), ('cylindrical peg',)),
+    'square_peg': (('square peg',), ('box-shaped peg',)),
+    'top_tier': (('top tier',), ('top level',)),
+    'middle_tier': (('middle tier',), ('middle level',)),
+    'bottom_tier': (('bottom tier',), ('bottom level',)),
+    'rounded_end': (('rounded end', 'round end'), ('curved end',)),
+    'square_end': (('square end', 'flat end'), ('squared-off end',)),
+    'low_step': (('low step', 'lower step'), ('shorter step',)),
+    'high_step': (('high step', 'higher step'), ('taller step',)),
+    'tall_post': (('tall post', 'taller post'), ('high post',)),
+    'short_post': (('short post', 'shorter post'), ('low post',)),
+    'ball': (('ball',), ('sphere',)),
+    'round_post': (('round post',), ('cylindrical post',)),
+    'square_post': (('square post',), ('box-shaped post',)),
+    'cube': (('cube',), ('cubic block',)),
+    'side_arm': (('side arm',), ('side branch',)),
+}
+ALL_PART_NAMES = {**PART_NAMES, **PART_NAMES_C}
 HELD_OUT_PART_TYPES = ('rim',)          # design 3.5: never asked in training or validation
 # Templates that would repeat a part name ('Raise the mug, gripping it by the grip.') are not used with it.
 TEMPLATE_AVOIDS = {'Raise the {object}, gripping it by the {part}.': ('grip',)}
@@ -97,7 +123,22 @@ CATEGORIES = {
     'spray_can': Category('spray_can', 'spray can', (), True, ('cap', 'body')),
     'saucepan': Category('saucepan', 'saucepan', (), True, ('handle',)),
     'dumbbell': Category('dumbbell', 'dumbbell', (), True, ('handle',)),
+    # Phase C (DATA_GENERATOR_DESIGN_BC.md): odd shapes whose parts are named by geometry. The T-shaped block is the
+    # held-out C category; its part words are the L-shaped block's. The block cluster (C2) is "the object"; the parts
+    # one cluster offers are those of its pieces.
+    'l_block': Category('l_block', 'L-shaped block', (), False, ('long_arm', 'short_arm')),
+    'knobbed_block': Category('knobbed_block', 'knobbed block', (), False, ('knob', 'base')),
+    'peg_board': Category('peg_board', 'peg board', (), False, ('round_peg', 'square_peg')),
+    'stepped_tower': Category('stepped_tower', 'stepped tower', (), False, ('top_tier', 'middle_tier', 'bottom_tier')),
+    'round_end_bar': Category('round_end_bar', 'rod', (), False, ('rounded_end', 'square_end')),
+    'step_block': Category('step_block', 'step block', (), False, ('low_step', 'high_step')),
+    'post_board': Category('post_board', 'post board', (), False, ('tall_post', 'short_post')),
+    't_block': Category('t_block', 'T-shaped block', (), True, ('long_arm', 'short_arm')),
+    'block_cluster': Category('block_cluster', 'object', (), False,
+                              ('ball', 'round_post', 'square_post', 'cube', 'side_arm', 'base')),
 }
+PHASE_C_CATEGORIES = frozenset({'l_block', 'knobbed_block', 'peg_board', 'stepped_tower', 'round_end_bar', 'step_block',
+                                'post_board', 't_block', 'block_cluster'})
 
 # Scenes per (category, family, split) for the named plans. 'a0' exercises the whole pipeline with the
 # stepped bar only; the 2,000-episode plan follows once phase A adds the other categories.
@@ -231,8 +272,13 @@ def case_id(key, part):
     return f"{key.replace('/', '-')}_{part}"
 
 
+def plan_part_names(categories):
+    """The part names a plan records: PART_NAMES, and PART_NAMES_C as well if it uses a phase C category."""
+    return ALL_PART_NAMES if set(categories) & PHASE_C_CATEGORIES else PART_NAMES
+
+
 def _names(part, phrasing):
-    seen, held_out = PART_NAMES[part]
+    seen, held_out = ALL_PART_NAMES[part]
     return held_out if phrasing == 'held_out' and held_out else seen
 
 
@@ -403,7 +449,7 @@ def audit_plan(cases, controls=()):
     if len({layout_id(scene) for scene in scenes}) != len(scenes):
         raise ValueError('Duplicate layout across scenes')
 
-    held_out_names = {name for seen, held in PART_NAMES.values() for name in held}
+    held_out_names = {name for seen, held in ALL_PART_NAMES.values() for name in held}
     held_out_templates = set(TEMPLATES['held_out'])
     held_out_nouns = {category.noun for category in CATEGORIES.values() if category.held_out}
     for case in cases:
@@ -490,7 +536,8 @@ def plan_document(name='a0', seed=LAB_SCENE_SEED, settings=SamplingSettings()):
         counts = dict(counts=PLAN_COUNTS[name], reserve_share=RESERVE_SHARE, reserve_min=RESERVE_MIN)
     document = dict(schema=PLAN_SCHEMA, plan=name, seed=seed, settings=asdict(settings), **counts,
                     templates=TEMPLATES, part_names={part: dict(seen=list(names[0]), held_out=list(names[1]))
-                                                     for part, names in PART_NAMES.items()},
+                                                     for part, names in plan_part_names(
+                                                         case.category for case in cases).items()},
                     held_out_part_types=list(HELD_OUT_PART_TYPES), audit=audit,
                     cases=[case.describe() for case in cases], controls=[case.describe() for case in controls])
     document['plan_sha256'] = canonical_digest(document)

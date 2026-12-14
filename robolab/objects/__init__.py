@@ -14,7 +14,8 @@ from .dumbbell import Dumbbell
 from .flashlight import Flashlight
 from .frying_pan import FryingPan
 from .hammer import Hammer
-from .odd_shapes import BlockCluster, KnobbedBlock, LBlock, PegBoard, SteppedTower   # phase C
+from .odd_shapes import (BlockCluster, KnobbedBlock, LBlock, PegBoard, PostBoard, RoundEndBar,   # phase C
+                         StepBlock, SteppedTower, TBlock)
 from .saucepan import Saucepan
 from .spray_can import SprayCan
 
