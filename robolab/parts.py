@@ -24,7 +24,7 @@ PART_TYPES = {
     'cap': ('cap', '盖子'),
     'neck': ('neck', '颈部'),
     'rim': ('rim', '口沿'),
-    # Phase C draft (DATA_GENERATOR_DESIGN_BC.md): parts named by geometry
+    # Phase C (DATA_GENERATOR_DESIGN_BC.md): parts named by geometry
     'long_arm': ('long arm', '长臂'),
     'short_arm': ('short arm', '短臂'),
     'knob': ('knob', '旋钮'),

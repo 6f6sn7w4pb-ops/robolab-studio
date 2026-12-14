@@ -1,6 +1,6 @@
-"""Phase C draft (DRAFT, for the design review only): odd shapes whose parts are named by geometry.
+"""Phase C: odd shapes whose parts are named by geometry (docs/DATA_GENERATOR_DESIGN_BC.md, decided 2026-12-14).
 
-Four C1 prototype categories, one per kind of part word the design proposes (docs/DATA_GENERATOR_DESIGN_BC.md):
+Four C1 categories, one per kind of part word the design proposes (docs/DATA_GENERATOR_DESIGN_BC.md):
 
 - L-shaped block: size words, long arm and short arm;
 - knobbed block: role words, knob and base;
@@ -11,15 +11,22 @@ and one C2 prototype, the block cluster: a base with different pieces on it, eac
 
 Every object has one colour, so only geometry tells its parts apart. Everything lies or stands on box faces
 (design 3.2: nothing round rests on the table), and every part that may be asked for is at most 7 cm across the
-fingers. Grasp options are not written yet: the generic option generator is part of the implementation the review
-decides on, and the teacher acceptance runs come after the M1 trial (no data generation while training).
+fingers. Their grasp options come from one generic generator (OddShape.grasp_options) instead of per-category
+code: the parts are boxes, standing cylinders and spheres, whose ways to be held the teacher already knows
+(grasp_teacher.shape_options); the teacher's exact clearance check sorts out the options that meet another part.
 
 Object frame: origin on the table under the middle of the object's footprint, z up.
 """
 from dataclasses import dataclass
 from typing import ClassVar
 
-from .base import OBJECT_SEED, GeomSpec, LabObject, choose, draw, register
+import numpy as np
+
+from .base import (FINGERTIP_BELOW_SITE_M, LOWEST_SITE_M, OBJECT_SEED, PAD_CENTRE_ABOVE_SITE_M, PAD_HALF_WIDTH_M,
+                   PAD_MARGIN_M, PREFERENCE_STEP, TABLE_GAP_M, GeomSpec, GraspOption, LabObject, choose, draw,
+                   quat_matrix, register, site_band)
+
+OPTION_STEP_M = .015                   # spacing of the grasps along a part
 
 COLORS = {'red': (.70, .18, .15), 'orange': (.85, .45, .12), 'yellow': (.88, .74, .18), 'green': (.25, .55, .28),
           'teal': (.15, .52, .55), 'blue': (.20, .34, .66), 'purple': (.45, .28, .60), 'grey': (.55, .56, .58),
@@ -31,11 +38,50 @@ def _value(seed, key, field, low, high):
 
 
 class OddShape(LabObject):
-    """One colour and one density for the whole object."""
+    """One colour and one density for the whole object; grasp options from the shapes of the part's geoms."""
     upright = False
 
     def rgba(self):
         return (*COLORS[self.color], 1.)
+
+    def grasp_options(self, part):
+        """Two-finger grasps of one part for a vertical approach, in the object frame.
+
+        For every geom of the part, each way the teacher knows to hold its shape (shape_options: a box across
+        either horizontal axis, a standing cylinder or a sphere across its diameter from four directions) that is
+        at most MAX_PART_WIDTH_M wide, at positions OPTION_STEP_M apart along the geom with the pads
+        PAD_HALF_WIDTH_M + PAD_MARGIN_M inside its ends. The grip site centres the pads on the geom's middle,
+        within the part's band (site_band), and keeps the fingertips TABLE_GAP_M above the part's own bottom: the
+        table, or the part it stands on. Options nearer a geom's middle are preferred (PREFERENCE_STEP per step).
+        The teacher's exact check rejects any that would meet another part, an obstacle or the table.
+        """
+        from ..grasp_teacher import MAX_PART_WIDTH_M, shape_options
+
+        geoms = [geom for geom in self.geoms() if geom.part == part]
+        if not geoms:
+            return []
+        bottom = min(float(geom.aabb()[0][2]) for geom in geoms)
+        lowest = max(LOWEST_SITE_M, bottom+FINGERTIP_BELOW_SITE_M+TABLE_GAP_M)
+        options = []
+        for geom in geoms:
+            low, high = (float(value[2]) for value in geom.aabb())
+            site_low, site_high = site_band(low, high)
+            site_low = max(site_low, lowest)
+            if site_high < site_low:
+                continue
+            centre = np.asarray(geom.pos, float)
+            z = min(max(centre[2]-PAD_CENTRE_ABOVE_SITE_M, site_low), site_high)
+            for closing, width, along, half in shape_options(geom.kind, geom.size, quat_matrix(geom.quat)):
+                if width > MAX_PART_WIDTH_M:
+                    continue
+                usable = half-PAD_HALF_WIDTH_M-PAD_MARGIN_M
+                steps = int(usable/OPTION_STEP_M+1e-9) if usable > 0 else 0
+                for step in range(-steps, steps+1):
+                    x, y = centre[:2]+along[:2]*step*OPTION_STEP_M
+                    options.append(GraspOption(part, (round(float(x), 6), round(float(y), 6), round(float(z), 6)),
+                                               tuple(round(float(v), 12) for v in closing), round(float(width), 6),
+                                               round(PREFERENCE_STEP*abs(step), 6), geom.name))
+        return sorted(options, key=lambda option: option.preference)
 
 
 @register
@@ -179,10 +225,12 @@ class SteppedTower(OddShape):
         return geoms
 
 
-# C2 draft: a random cluster of blocks on a base. The kinds on top are all different, so each part's name (its kind)
+# C2: a random cluster of blocks on a base. The kinds on top are all different, so each part's name (its kind)
 # is unique within the object by construction; the design's general rule (2.2: size and position words, a name used
 # only where it picks out one part) is for clusters that repeat a kind and is not drawn here yet.
 TOP_KINDS = ('ball', 'round_post', 'square_post', 'cube')
+BALL_NECK_M = .015                     # the ball stands on a short neck, so the fingers reach below its middle
+BALL_NECK_RADIUS_M = .006
 
 
 @register
@@ -197,7 +245,7 @@ class BlockCluster(OddShape):
     base_height_m: float = .036
     top_kinds: tuple = ('ball', 'cube')          # (at -x, at +x); '' leaves a slot empty
     piece_size_m: tuple = (.032, .032)           # diameter or side of each top piece
-    piece_height_m: tuple = (.032, .032)         # height above the base (a ball's is its diameter)
+    piece_height_m: tuple = (.047, .032)         # height above the base (a ball's: its neck and diameter)
     side_arm_m: tuple = ()                       # (length beyond the base, width) of an arm along +y, or none
     density: float = 700.
     color: str = 'purple'
@@ -219,7 +267,8 @@ class BlockCluster(OddShape):
             size = _value(seed, key, f'size_{index}', .026, .034) if kind != 'cube' else \
                 _value(seed, key, f'size_{index}', .030, .036)
             sizes.append(size)
-            heights.append(size if kind in ('ball', 'cube') else _value(seed, key, f'height_{index}', .045, .060))
+            heights.append(size+BALL_NECK_M if kind == 'ball' else size if kind == 'cube'
+                           else _value(seed, key, f'height_{index}', .045, .060))
         arm = (_value(seed, key, 'arm_length_m', .040, .060), _value(seed, key, 'arm_width_m', .028, .034)) if side else ()
         return cls(base_length_m=_value(seed, key, 'base_length_m', .130, .160),
                    base_width_m=_value(seed, key, 'base_width_m', .045, .065),
@@ -232,8 +281,10 @@ class BlockCluster(OddShape):
         slot = self.base_length_m/2-.025
         geoms = [GeomSpec('base', 'box', (self.base_length_m/2, self.base_width_m/2, top/2), (0., 0., top/2), 'base')]
         for x, kind, size, height in zip((-slot, slot), self.top_kinds, self.piece_size_m, self.piece_height_m):
-            if kind == 'ball':
-                geoms.append(GeomSpec(kind, 'sphere', (size/2,), (x, 0., top+size/2), kind))
+            if kind == 'ball':                      # the neck belongs to the ball: touching it is touching the ball
+                geoms.append(GeomSpec('ball_neck', 'cylinder', (BALL_NECK_RADIUS_M, BALL_NECK_M/2),
+                                      (x, 0., top+BALL_NECK_M/2), kind))
+                geoms.append(GeomSpec(kind, 'sphere', (size/2,), (x, 0., top+BALL_NECK_M+size/2), kind))
             elif kind == 'round_post':
                 geoms.append(GeomSpec(kind, 'cylinder', (size/2, height/2), (x, 0., top+height/2), kind))
             elif kind in ('square_post', 'cube'):

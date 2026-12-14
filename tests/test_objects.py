@@ -29,7 +29,7 @@ class SamplingTests(unittest.TestCase):
         self.assertEqual(set(CATEGORY_CLASSES), {'mug', 'tumbler', 'bottle', 'hammer', 'frying_pan', 'flashlight',
                                                  'spray_can', 'saucepan', 'dumbbell',
                                                  'l_block', 'knobbed_block', 'peg_board', 'stepped_tower',
-                                                 'block_cluster'})   # phase C draft
+                                                 'block_cluster'})   # phase C
         for cls in CATEGORY_CLASSES.values():
             first = cls.sample(f'{cls.category}/7')
             self.assertEqual(first, cls.sample(f'{cls.category}/7'))
@@ -260,8 +260,48 @@ class BuildTests(unittest.TestCase):
 
 
 
-class OddShapeDraftTests(unittest.TestCase):
-    """Phase C draft (docs/DATA_GENERATOR_DESIGN_BC.md 2.2-2.4): the prototypes keep the design's rules."""
+class OddShapeTests(unittest.TestCase):
+    """Phase C (docs/DATA_GENERATOR_DESIGN_BC.md 2.2-2.5): the odd shapes keep the design's rules."""
+
+    def test_generic_grasp_options_fit_the_hand_and_the_part(self):
+        from robolab.grasp_teacher import MAX_PART_WIDTH_M
+        from robolab.objects.base import (FINGERTIP_BELOW_SITE_M, PAD_ABOVE_SITE_M, PAD_BELOW_SITE_M, PAD_MARGIN_M,
+                                          TABLE_GAP_M)
+        from robolab.objects.odd_shapes import BlockCluster, KnobbedBlock, LBlock, PegBoard, SteppedTower
+
+        for cls in (LBlock, KnobbedBlock, PegBoard, SteppedTower, BlockCluster):
+            for target in samples(cls)[:40]:
+                for part in target.part_table().parts:
+                    options = target.grasp_options(part.name)
+                    if not part.graspable:
+                        continue
+                    with self.subTest(category=cls.category, part=part.name):
+                        self.assertTrue(options)                                    # every askable part can be held
+                        geoms = {geom.name: geom for geom in target.geoms() if geom.part == part.name}
+                        bottom = min(float(geom.aabb()[0][2]) for geom in geoms.values())
+                        preferences = [option.preference for option in options]
+                        self.assertEqual(preferences, sorted(preferences))          # the middle first
+                        for option in options:
+                            low, high = (float(value[2]) for value in geoms[option.geom].aabb())
+                            z = option.position[2]
+                            self.assertLessEqual(option.width_m, MAX_PART_WIDTH_M)
+                            self.assertGreaterEqual(z-PAD_BELOW_SITE_M, low+PAD_MARGIN_M-1e-9)      # pads on the geom
+                            self.assertLessEqual(z+PAD_ABOVE_SITE_M, high-PAD_MARGIN_M+1e-9)
+                            self.assertGreaterEqual(z-FINGERTIP_BELOW_SITE_M, bottom+TABLE_GAP_M-1e-9)
+                            self.assertAlmostEqual(option.closing[2], 0.)           # vertical approach
+                            self.assertAlmostEqual(sum(v*v for v in option.closing), 1.)
+
+    def test_a_ball_stands_on_a_neck_the_fingers_never_hold(self):
+        from robolab.objects.odd_shapes import BALL_NECK_M, BlockCluster
+
+        cluster = BlockCluster(top_kinds=('ball', 'cube'), piece_size_m=(.030, .032), piece_height_m=(.045, .032))
+        ball = [geom for geom in cluster.geoms() if geom.part == 'ball']
+        self.assertEqual(sorted(geom.name for geom in ball), ['ball', 'ball_neck'])
+        options = cluster.grasp_options('ball')
+        self.assertEqual({option.geom for option in options}, {'ball'})
+        top = cluster.base_height_m
+        for option in options:                     # the pads straddle the ball's middle, above the neck
+            self.assertLess(option.position[2], top+BALL_NECK_M+.015)
 
     def test_askable_parts_fit_the_hand_and_differ_clearly(self):
         from robolab.objects.odd_shapes import KnobbedBlock, LBlock, PegBoard, SteppedTower

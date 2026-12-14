@@ -14,7 +14,7 @@ from .dumbbell import Dumbbell
 from .flashlight import Flashlight
 from .frying_pan import FryingPan
 from .hammer import Hammer
-from .odd_shapes import BlockCluster, KnobbedBlock, LBlock, PegBoard, SteppedTower   # phase C draft
+from .odd_shapes import BlockCluster, KnobbedBlock, LBlock, PegBoard, SteppedTower   # phase C
 from .saucepan import Saucepan
 from .spray_can import SprayCan
 
