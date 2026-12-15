@@ -209,9 +209,11 @@ TEST_PLAN = {'lab_2k': 'lab_test', 'lab_c': 'lab_test_c'}
 SCENE_YIELD = {'stepped_bar': .85, 'mug': .75, 'tumbler': .90, 'bottle': .90, 'hammer': .85, 'frying_pan': .90,
                'flashlight': .70, 'spray_can': .90, 'saucepan': .90, 'dumbbell': .85}
 RIM_YIELD = .90                         # mug rim 99.5%, tumbler rim 100%
-# Phase C: provisional, until the acceptance runs (DATA_GENERATOR_DESIGN_BC.md 2.5) measure them; kept apart from
-# SCENE_YIELD so that the plans already collected record it as it was (plan_scene_yield).
-SCENE_YIELD_C = {name: .80 for name in C_TRAINING+('t_block',)}
+# Phase C: a conservative 0.70 (user, 2026-12-15). lab_c and lab_test_c are collected unattended right after the
+# acceptance runs, with no way to feed their rates back, and a reserve scene is recorded only when needed, so a
+# generous reserve costs nothing. Kept apart from SCENE_YIELD so that the plans already collected record it as it
+# was (plan_scene_yield).
+SCENE_YIELD_C = {name: .70 for name in C_TRAINING+('t_block',)}
 RESERVE_CONFIDENCE = .999
 PART_CENTRED_M = .01                    # a part centred this close to the footprint's middle takes the object's heading
 BALANCE_MIN_EPISODES = 40               # direction balance is checked for groups at least this large
