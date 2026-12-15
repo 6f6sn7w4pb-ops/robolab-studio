@@ -48,18 +48,34 @@ class ObjectCase:
                     instruction=dict(en=self.instruction_en, phrasing='seen', part_name=self.part))
 
 
+MAX_DRAWS = 50
+
+
+def draw_scene(category, part, index):
+    """(key, scene) of one acceptance case. A block cluster carries only some kinds of pieces: while the object
+    drawn lacks the part, draw again under key/1, key/2, ... (reproducible). Every other object has all its parts,
+    so its key is the one earlier acceptance runs used."""
+    from robolab.lab_sampling import sample_object_scene
+
+    key = f'teacher/{category}/{part}/{index}'
+    for attempt in range(MAX_DRAWS):
+        drawn = key if attempt == 0 else f'{key}/{attempt}'
+        scene = sample_object_scene(drawn, category, 'check')
+        if part in {item.part_type for item in scene.part_table.parts if item.graspable}:
+            return drawn, scene
+    raise ValueError(f'no {category} with a {part} in {MAX_DRAWS} draws')
+
+
 def run_case(task):
     category, part, index, out = task
     from robolab.grasp_teacher import GraspTeacherPolicy
-    from robolab.lab_sampling import sample_object_scene
     from robolab.p5_eval import run_eval_episode
 
     global _engine
     if _engine is None:
         from robolab.engine import Engine
         _engine = Engine()
-    key = f'teacher/{category}/{part}/{index}'
-    scene = sample_object_scene(key, category, 'check')
+    key, scene = draw_scene(category, part, index)
     noun = {'mug': 'mug', 'tumbler': 'cup'}.get(category, category.replace('_', ' '))
     case = ObjectCase(key.replace('/', '-'), scene, part, f'Grasp the {part} of the {noun} and lift it.')
     policy = GraspTeacherPolicy()
